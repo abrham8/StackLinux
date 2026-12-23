@@ -19,6 +19,8 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
   aiming, skillshots, macros and gamepad buttons.
 - The daemon watches the QEMU process. If QEMU dies, the instance is marked
   offline and can be started again.
+- On a compatible Linux desktop, the daemon can use Waydroid for a shared-kernel
+  Android session and launch apps in separate desktop windows.
 
 ## Requirements
 
@@ -125,6 +127,55 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 | `GET /api/logs?lines=120` | Recent daemon log lines |
 | `POST /api/shutdown` | Stop all instances and exit the daemon |
 
+New instances use the detected backend by default. Pass `"backend":"qemu"` or
+`"backend":"waydroid"` to `POST /api/instances` to select one explicitly; the
+backend is included in instance summaries and can be changed while stopped.
+Older saved instances remain on QEMU.
+
+## Fast mode (waydroid)
+
+Waydroid runs Android in a Linux container and shares the host kernel and GPU.
+The daemon probe selects it only when Waydroid, LXC, a binder device/module, a
+GPU render node, and an active Wayland or X11 session are available. Otherwise
+new instances use the existing QEMU backend.
+
+On a supported Debian/Ubuntu desktop, install and initialize Waydroid:
+
+```sh
+sudo apt install waydroid
+sudo waydroid init -s GAPPS
+```
+
+The kernel must provide `binder_linux` (typically `CONFIG_ANDROID_BINDER_IPC`
+and binderfs); check that `/dev/binder`, `/dev/hwbinder`, and `/dev/vndbinder`
+or binderfs devices are present. A DRM render node such as
+`/dev/dri/renderD128`, LXC, and a logged-in Wayland or X11 desktop are also
+required. The daemon sets `persist.waydroid.multi_windows` to `true` when the
+Waydroid session starts, allowing apps to appear as separate resizable desktop
+windows. Run the daemon with the permissions required to start and stop the
+Waydroid container.
+
+For ARM-only apps, the optional helper installs libndk translation using
+[casualsnek/waydroid_script](https://github.com/casualsnek/waydroid_script):
+
+```sh
+bash scripts/waydroid-setup.sh
+```
+
+## redroid alternative
+
+redroid is another container-based option, but is currently a manual Docker
+path rather than a daemon-managed backend. It requires binder devices and a
+host GPU render node:
+
+```sh
+docker run -d --name redroid --privileged \
+  -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
+  -v /dev/vndbinder:/dev/vndbinder -v /dev/dri:/dev/dri \
+  -p 5555:5555 redroid/redroid:11.0.0-latest \
+  androidboot.redroid_gpu_mode=host
+```
+
 ## Project layout
 
 - `daemon/` — the `stacklinuxd` daemon and its HTTP API.
@@ -140,6 +191,9 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 - Software rendering is slow: without KVM and a GPU, the display updates at
   about half a frame per second, and boot can take minutes. This is not
   usable for games yet.
+- Waydroid app start/stop and app launch are implemented but have not been
+  exercised on a real Linux desktop with a Waydroid installation. QEMU remains
+  the tested path in the current development environment.
 - ARM-only Android apps do not run yet. There is no ARM translation
   (libndk/libhoudini) yet, so only x86_64 apps work.
 - There is no launcher GUI yet. You start apps through the demo script or
