@@ -1,0 +1,15 @@
+#!/bin/bash
+# StackLinux daemon launcher: sets up the userspace toolchain environment and runs stacklinuxd.
+set -u
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${STACKLINUX_ROOT:-$(cd "$SELF/.." && pwd)}"
+if [ -f "$ROOT/.toolchain/env.sh" ]; then . "$ROOT/.toolchain/env.sh"; fi
+export SL_ROOT="${SL_ROOT:-$ROOT}"
+export SL_SYS="${SL_SYS:-${STACKLINUX_SYS:-$ROOT/.toolchain/sys}}"
+export SL_ADB="${SL_ADB:-${ADB:-$ROOT/.toolchain/android-platform-tools/platform-tools/adb}}"
+export SL_HOME="${SL_HOME:-$HOME/.cache/stacklinux/home}"
+export PATH="$SL_SYS/usr/sbin:$SL_SYS/usr/bin:$SL_SYS/bin:$ROOT/.toolchain/android-platform-tools/platform-tools:$PATH"
+mkdir -p "$SL_HOME"
+BIN="${STACKLINUXD_BIN:-$ROOT/build/stacklinuxd}"
+if [ ! -x "$BIN" ]; then echo "stacklinuxd binary missing: $BIN (run scripts/setup.sh)" >&2; exit 1; fi
+exec "$BIN" "$@"

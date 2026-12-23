@@ -1,0 +1,1402 @@
+// StackLinux daemon (stacklinuxd): Android x86_64 instance manager + HTTP JSON API.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <set>
+#include <sys/socket.h>
+#include <sys/sysinfo.h>
+
+#include "adb.hpp"
+#include "http.hpp"
+#include "input.hpp"
+#include "json.hpp"
+#include "keymap.hpp"
+#include "png.hpp"
+#include "util.hpp"
+
+using namespace sl;
+using json = nlohmann::json;
+
+static std::string g_root;   // project root (SL_ROOT)
+static std::string g_home;   // data home (SL_HOME)
+static std::string g_sys;    // toolchain sys root (SL_SYS)
+static int64_t g_started_ms = wall_ms();
+
+static std::mutex g_log_mu;
+static void logmsg(const std::string& s) {
+  std::lock_guard<std::mutex> lk(g_log_mu);
+  std::string line = "[" + std::to_string(wall_ms() % 1000000) + "] " + s + "\n";
+  append_file(g_home + "/daemon.log", line);
+  fputs(line.c_str(), stderr);
+}
+static std::string sh_quote(const std::string& s) {
+  std::string o = "'";
+  for (char c : s) { if (c == '\'') o += "'\\''"; else o += c; }
+  return o + "'";
+}
+
+// ---------------------------------------------------------------- host caps
+static json host_caps() {
+  json j;
+  j["kvm"] = exists("/dev/kvm");
+  j["gpu_render_node"] = exists("/dev/dri/renderD128");
+  j["uinput"] = exists("/dev/uinput");
+  j["x11"] = getenv("DISPLAY") && *getenv("DISPLAY");
+  j["wayland"] = getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY");
+  j["cpus"] = (int)sysconf(_SC_NPROCESSORS_ONLN);
+  struct sysinfo si{};
+  if (sysinfo(&si) == 0) j["mem_total_mb"] = (int64_t)si.totalram * si.mem_unit / (1024 * 1024);
+  j["sys"] = g_sys;
+  auto r = run({g_sys + "/usr/bin/qemu-system-x86_64", "--version"}, 5000);
+  j["qemu"] = trim(split(r.out, '\n').empty() ? "" : split(r.out, '\n')[0]);
+  return j;
+}
+
+static int64_t proc_rss_kb(pid_t pid) {
+  std::string s = read_file("/proc/" + std::to_string(pid) + "/status");
+  auto p = s.find("VmRSS:");
+  if (p == std::string::npos) return -1;
+  return strtoll(s.c_str() + p + 6, nullptr, 10);
+}
+
+// ---------------------------------------------------------------- keymap json
+static Action action_from_json(const json& j) {
+  Action a;
+  a.kind = j.value("kind", "tap");
+  a.x = j.value("x", 0.5); a.y = j.value("y", 0.5);
+  a.x2 = j.value("x2", a.x); a.y2 = j.value("y2", a.y);
+  a.duration_ms = j.value("duration_ms", 30);
+  a.key = j.value("key", "");
+  a.text = j.value("text", "");
+  a.cursor = j.value("cursor", "0");
+  return a;
+}
+static json action_to_json(const Action& a) {
+  return json{{"kind", a.kind}, {"x", a.x}, {"y", a.y}, {"x2", a.x2}, {"y2", a.y2},
+              {"duration_ms", a.duration_ms}, {"key", a.key}, {"text", a.text}, {"cursor", a.cursor}};
+}
+static Binding binding_from_json(const json& j) {
+  Binding b;
+  b.key = j.value("key", "");
+  b.mode = j.value("mode", "tap");
+  b.x = j.value("x", 0.5); b.y = j.value("y", 0.5);
+  b.radius = j.value("radius", 0.07);
+  b.interval_ms = j.value("interval_ms", 60);
+  b.duration_ms = j.value("duration_ms", 30);
+  b.sensitivity = j.value("sensitivity", 0.0025);
+  b.max_offset = j.value("max_offset", 0.35);
+  if (j.contains("steps") && j["steps"].is_array())
+    for (auto& s : j["steps"]) b.steps.push_back(action_from_json(s));
+  return b;
+}
+static json binding_to_json(const Binding& b) {
+  json j{{"key", b.key}, {"mode", b.mode}, {"x", b.x}, {"y", b.y}, {"radius", b.radius},
+         {"interval_ms", b.interval_ms}, {"duration_ms", b.duration_ms}, {"sensitivity", b.sensitivity},
+         {"max_offset", b.max_offset}};
+  if (!b.steps.empty()) {
+    json s = json::array();
+    for (auto& a : b.steps) s.push_back(action_to_json(a));
+    j["steps"] = s;
+  }
+  return j;
+}
+static Keymap keymap_from_json(const json& j) {
+  Keymap km;
+  km.name = j.value("name", "default");
+  km.game = j.value("game", "");
+  if (j.contains("bindings") && j["bindings"].is_array())
+    for (auto& b : j["bindings"]) km.bindings.push_back(binding_from_json(b));
+  return km;
+}
+static json keymap_to_json(const Keymap& km) {
+  json j{{"name", km.name}, {"game", km.game}, {"bindings", json::array()}};
+  for (auto& b : km.bindings) j["bindings"].push_back(binding_to_json(b));
+  return j;
+}
+
+static void seed_default_keymaps() {
+  std::string dir = g_home + "/keymaps";
+  mkdirs(dir);
+  if (!exists(dir + "/default.json")) {
+    json j = {{"name", "default"}, {"game", "Desktop / general"},
+              {"bindings",
+               json::array({
+                   {{"key", "Up"}, {"mode", "dpad"}, {"x", 0.18}, {"y", 0.60}, {"radius", 0.07}, {"interval_ms", 60}, {"duration_ms", 30}},
+                   {{"key", "Down"}, {"mode", "dpad"}, {"x", 0.18}, {"y", 0.60}, {"radius", 0.07}, {"interval_ms", 60}, {"duration_ms", 30}},
+                   {{"key", "Left"}, {"mode", "dpad"}, {"x", 0.18}, {"y", 0.60}, {"radius", 0.07}, {"interval_ms", 60}, {"duration_ms", 30}},
+                   {{"key", "Right"}, {"mode", "dpad"}, {"x", 0.18}, {"y", 0.60}, {"radius", 0.07}, {"interval_ms", 60}, {"duration_ms", 30}},
+                   {{"key", "Space"}, {"mode", "tap"}, {"x", 0.80}, {"y", 0.82}, {"duration_ms", 50}},
+                   {{"key", "Enter"}, {"mode", "tap"}, {"x", 0.50}, {"y", 0.55}, {"duration_ms", 50}},
+                   {{"key", "Backspace"}, {"mode", "repeat_tap"}, {"x", 0.70}, {"y", 0.90}, {"interval_ms", 80}, {"duration_ms", 30}},
+                   {{"key", "Mouse1"}, {"mode", "tap"}, {"x", 0.50}, {"y", 0.50}, {"duration_ms", 30}},
+                   {{"key", "Esc"}, {"mode", "macro"}, {"steps", json::array({{{"kind", "key"}, {"key", "Back"}}})}},
+               })}};
+    write_file(dir + "/default.json", j.dump(2));
+  }
+  if (!exists(dir + "/fps.json")) {
+    json j = {{"name", "fps"}, {"game", "FPS shooter"},
+              {"bindings",
+               json::array({
+                   {{"key", "Up"}, {"mode", "dpad"}, {"x", 0.14}, {"y", 0.62}, {"radius", 0.065}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Down"}, {"mode", "dpad"}, {"x", 0.14}, {"y", 0.62}, {"radius", 0.065}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Left"}, {"mode", "dpad"}, {"x", 0.14}, {"y", 0.62}, {"radius", 0.065}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Right"}, {"mode", "dpad"}, {"x", 0.14}, {"y", 0.62}, {"radius", 0.065}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Space"}, {"mode", "tap"}, {"x", 0.78}, {"y", 0.80}, {"duration_ms", 50}},
+                   {{"key", "R"}, {"mode", "tap"}, {"x", 0.70}, {"y", 0.70}, {"duration_ms", 50}},
+                   {{"key", "F"}, {"mode", "tap"}, {"x", 0.86}, {"y", 0.62}, {"duration_ms", 50}},
+                   {{"key", "Q"}, {"mode", "aim"}, {"x", 0.5}, {"y", 0.5}, {"sensitivity", 0.0022}, {"interval_ms", 0}},
+                   {{"key", "Mouse1"}, {"mode", "tap"}, {"x", 0.88}, {"y", 0.82}, {"duration_ms", 30}},
+                   {{"key", "GpA"}, {"mode", "gamepad"}, {"x", 0.80}, {"y", 0.82}, {"duration_ms", 30}},
+                   {{"key", "GpB"}, {"mode", "gamepad"}, {"x", 0.86}, {"y", 0.72}, {"duration_ms", 30}},
+                   {{"key", "GpX"}, {"mode", "gamepad"}, {"x", 0.70}, {"y", 0.70}, {"duration_ms", 30}},
+                   {{"key", "GpY"}, {"mode", "gamepad"}, {"x", 0.86}, {"y", 0.62}, {"duration_ms", 30}},
+               })}};
+    write_file(dir + "/fps.json", j.dump(2));
+  }
+  if (!exists(dir + "/moba.json")) {
+    json j = {{"name", "moba"}, {"game", "MOBA"},
+              {"bindings",
+               json::array({
+                   {{"key", "Up"}, {"mode", "dpad"}, {"x", 0.15}, {"y", 0.68}, {"radius", 0.075}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Down"}, {"mode", "dpad"}, {"x", 0.15}, {"y", 0.68}, {"radius", 0.075}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Left"}, {"mode", "dpad"}, {"x", 0.15}, {"y", 0.68}, {"radius", 0.075}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Right"}, {"mode", "dpad"}, {"x", 0.15}, {"y", 0.68}, {"radius", 0.075}, {"interval_ms", 50}, {"duration_ms", 30}},
+                   {{"key", "Q"}, {"mode", "cast"}, {"x", 0.80}, {"y", 0.80}, {"sensitivity", 0.0030}, {"max_offset", 0.30}},
+                   {{"key", "E"}, {"mode", "cast"}, {"x", 0.88}, {"y", 0.76}, {"sensitivity", 0.0030}, {"max_offset", 0.30}},
+                   {{"key", "R"}, {"mode", "cast"}, {"x", 0.80}, {"y", 0.70}, {"sensitivity", 0.0030}, {"max_offset", 0.30}},
+                   {{"key", "W"}, {"mode", "tap"}, {"x", 0.90}, {"y", 0.66}, {"duration_ms", 50}},
+                   {{"key", "Space"}, {"mode", "tap"}, {"x", 0.66}, {"y", 0.90}, {"duration_ms", 50}},
+                   {{"key", "Mouse1"}, {"mode", "tap"}, {"x", 0.80}, {"y", 0.86}, {"duration_ms", 30}},
+               })}};
+    write_file(dir + "/moba.json", j.dump(2));
+  }
+  if (!exists(dir + "/macro_demo.json")) {
+    json j = {{"name", "macro_demo"}, {"game", "Macro demo"},
+              {"bindings",
+               json::array({
+                   {{"key", "F5"}, {"mode", "macro"},
+                    {"steps", json::array({
+                        {{"kind", "tap"}, {"x", 0.5}, {"y", 0.5}, {"duration_ms", 40}},
+                        {{"kind", "wait"}, {"duration_ms", 200}},
+                        {{"kind", "swipe"}, {"x", 0.3}, {"y", 0.8}, {"x2", 0.7}, {"y2", 0.2}, {"duration_ms", 250}},
+                        {{"kind", "wait"}, {"duration_ms", 150}},
+                        {{"kind", "key"}, {"key", "Home"}}
+                    })}},
+                   {{"key", "F6"}, {"mode", "repeat_tap"}, {"x", 0.84}, {"y", 0.86}, {"interval_ms", 100}, {"duration_ms", 30}},
+               })}};
+    write_file(dir + "/macro_demo.json", j.dump(2));
+  }
+}
+
+// ---------------------------------------------------------------- Instance
+struct Instance {
+  // config (persisted)
+  std::string id, name;
+  int cpus = 2, mem_mb = 2048, width = 1024, height = 768, dpi = 160;
+  std::string renderer = "auto";  // auto | software | virgl
+  int adb_port = 15557;
+  int scrcpy_port = 27183;
+  std::string keymap = "default";
+  bool autostart = false;
+  json gps = json{{"lat", 0.0}, {"lon", 0.0}, {"alt", 0.0}, {"accuracy", 5.0}, {"enabled", false}, {"package", ""}};
+
+  // runtime
+  std::mutex mu;
+  std::thread boot_thr, disp_thr, tick_thr;
+  std::atomic<bool> running{false};
+  std::atomic<bool> display_on{false};
+  std::string state = "stopped";  // stopped|starting|booting|online|error
+  std::string last_error;
+  pid_t qemu_pid = 0;
+  int64_t start_ms = 0, boot_ms = 0;
+  bool boot_completed = false;
+  std::string gpu_used, accel_used;
+  Adb adb;
+  InputChannel input;
+  KeymapEngine km;
+  std::mutex km_mu;
+  // frame buffer
+  std::mutex frame_mu;
+  std::vector<uint8_t> rgba;
+  int fw = 0, fh = 0;
+  uint64_t fseq = 0;
+  std::vector<double> frame_ms;
+  double fps = 0, avg_frame_ms = 0, p95_frame_ms = 0;
+  int64_t last_frame_wall = 0;
+  // input stats
+  std::atomic<uint64_t> input_events{0};
+  std::atomic<uint64_t> input_proc_ns{0};
+  std::atomic<uint64_t> input_inject_ns{0};
+  std::mutex input_mu;
+  // recording
+  pid_t rec_pid = 0;
+  std::string rec_file;
+  int64_t rec_started = 0;
+
+  std::string run_dir() const { return g_home + "/instances/" + id; }
+  std::string serial_name() const { return "127.0.0.1:" + std::to_string(adb_port); }
+
+  json summary() {
+    std::lock_guard<std::mutex> lk(mu);
+    json j{{"id", id}, {"name", name}, {"state", state}, {"error", last_error},
+           {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width}, {"height", height}, {"dpi", dpi},
+           {"renderer", renderer}, {"gpu", gpu_used}, {"accel", accel_used}, {"adb_port", adb_port},
+           {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
+           {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
+           {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
+           {"frame_seq", fseq}, {"input_events", (uint64_t)input_events},
+           {"gps", gps}, {"recording", rec_pid > 0}, {"autostart", autostart}};
+    return j;
+  }
+  json config_json() const {
+    return json{{"id", id}, {"name", name}, {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width},
+                {"height", height}, {"dpi", dpi}, {"renderer", renderer}, {"adb_port", adb_port},
+                {"scrcpy_port", scrcpy_port}, {"keymap", keymap}, {"autostart", autostart}, {"gps", gps}};
+  }
+  void load_keymap() {
+    std::string p = g_home + "/keymaps/" + keymap + ".json";
+    bool ok = false;
+    std::string s = read_file(p, &ok);
+    Keymap k;
+    if (ok) {
+      try { k = keymap_from_json(json::parse(s)); } catch (...) {}
+    }
+    if (k.name.empty()) k.name = keymap;
+    std::lock_guard<std::mutex> lk(km_mu);
+    km.set_screen(width, height);
+    km.set_keymap(k);
+  }
+};
+
+struct Recorder {
+  Instance* inst;
+  int64_t ts;
+};
+
+static std::string qemu_bin() { return g_sys + "/usr/bin/qemu-system-x86_64"; }
+
+static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run) {
+  std::string acc;
+  int64_t end = now_ms() + timeout_ms;
+  char buf[65536];
+  while (run && now_ms() < end) {
+    if (acc.find(pat) != std::string::npos) return true;
+    struct pollfd pf{sc.fd, POLLIN, 0};
+    int pr = poll(&pf, 1, 300);
+    if (pr <= 0) continue;
+    ssize_t k = recv(sc.fd, buf, sizeof(buf), 0);
+    if (k <= 0) break;
+    acc.append(buf, (size_t)k);
+    if (acc.size() > (4u << 20)) acc = acc.substr(acc.size() - (1u << 20));
+  }
+  return acc.find(pat) != std::string::npos;
+}
+
+static void boot_flow(Instance* I) {
+  auto setstate = [&](const std::string& s, const std::string& err = "") {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->state = s;
+    if (!err.empty()) I->last_error = err;
+  };
+  std::string rd = I->run_dir();
+  mkdirs(rd);
+  std::string data_img = rd + "/data.img";
+  if (!exists(data_img)) {
+    logmsg("[" + I->id + "] creating data.img (3G ext4)");
+    run({"truncate", "-s", "3G", data_img}, 60000);
+    auto mk = run({"mkfs.ext4", "-q", "-F", "-L", "data", data_img}, 120000);
+    if (mk.exit_code != 0) { setstate("error", "mkfs.ext4 failed: " + trim(mk.err)); I->running = false; return; }
+  }
+  for (auto f : {"qmp.sock", "serial.sock", "vm.pid"}) unlink((rd + "/" + f).c_str());
+  bool kvm = exists("/dev/kvm");
+  bool render = exists("/dev/dri/renderD128");
+  std::string accel = kvm ? "kvm" : "tcg";
+  std::string gpu = "-device vmware-svga";
+  if (I->renderer == "virgl" && render) gpu = "-device virtio-vga-gl";
+  else if (I->renderer == "virtio" && render) gpu = "-device virtio-vga";
+  I->accel_used = accel;
+  I->gpu_used = gpu.find("vmware") != std::string::npos ? "vmware-svga (software 2D)" : "virtio-vga";
+  std::string kernel = g_home + "/system/kernel", initrd = g_home + "/system/initrd.img",
+              sysdisk = g_home + "/system/sysdisk.img";
+  std::string append = "root=/dev/ram0 androidboot.hardware=android_x86_64 SRC= DATA=vda SETUPWIZARD=0 "
+                       "console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm androidboot.selinux=permissive "
+                       "vga=788 " + std::to_string(I->width) + "x" + std::to_string(I->height);
+  std::vector<std::string> argv{qemu_bin(), "-name", "stacklinux-" + I->id, "-L", g_sys + "/usr/share/qemu"};
+  if (kvm) { argv.insert(argv.end(), {"-accel", "kvm", "-cpu", "host"}); }
+  else { argv.insert(argv.end(), {"-accel", "tcg,thread=multi", "-cpu", "max"}); }
+  argv.insert(argv.end(), {"-smp", std::to_string(I->cpus), "-m", std::to_string(I->mem_mb),
+                           "-kernel", kernel, "-initrd", initrd, "-append", append,
+                           "-drive", "if=none,id=data,file=" + data_img + ",format=raw,cache=unsafe",
+                           "-device", "virtio-blk-pci,drive=data,addr=0x3",
+                           "-drive", "if=none,id=sys,file=" + sysdisk + ",format=raw,readonly=on,cache=unsafe",
+                           "-device", "virtio-blk-pci,drive=sys,addr=0x4",
+                           "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:" + std::to_string(I->adb_port) + "-10.0.2.15:5555",
+                           "-device", "virtio-net-pci,netdev=net0,addr=0x5",
+                           "-display", "none",
+                           "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
+                           "-device", "usb-kbd,bus=xhci.0"});
+  {
+    auto g = split(gpu, ' ');
+    argv.insert(argv.end(), g.begin(), g.end());
+  }
+  argv.insert(argv.end(), {"-qmp", "unix:" + rd + "/qmp.sock,server=on,wait=off",
+                           "-serial", "unix:" + rd + "/serial.sock,server=on,wait=off",
+                           "-monitor", "none", "-pidfile", rd + "/vm.pid", "-daemonize"});
+  logmsg("[" + I->id + "] starting qemu (" + accel + ", " + gpu + ", " + std::to_string(I->cpus) + " vcpu, " +
+         std::to_string(I->mem_mb) + " MB)");
+  auto qr = run(argv, 30000);
+  if (qr.exit_code != 0) {
+    std::string e = trim(qr.err);
+    setstate("error", "qemu failed to start: " + e);
+    I->running = false;
+    return;
+  }
+  {
+    std::string pf = read_file(rd + "/vm.pid");
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->qemu_pid = (pid_t)atoi(pf.c_str());
+  }
+  // Wait for the Android debug shell on the serial console.
+  SerialConsole sc;
+  sc.path = rd + "/serial.sock";
+  bool shell_ok = false;
+  if (sc.open_conn(10000)) {
+    shell_ok = serial_wait(sc, "console:/ #", 240000, I->running);
+  }
+  if (!I->running) return;
+  if (!shell_ok) { setstate("error", "guest serial console did not come up"); return; }
+  setstate("booting");
+  // Configure the guest network path and adbd over TCP through the serial console.
+  std::string net_sh =
+      "#!/system/bin/sh\n"
+      "while true; do\n"
+      "  ip link set wifi_eth up 2>/dev/null\n"
+      "  ip addr replace 10.0.2.15/24 dev wifi_eth 2>/dev/null\n"
+      "  ip route replace default via 10.0.2.2 dev wifi_eth 2>/dev/null\n"
+      "  ip rule add pref 100 from all lookup main 2>/dev/null\n"
+      "  sleep 1\n"
+      "done\n";
+  sc.send_line("echo " + base64_encode(net_sh) + " | base64 -d > /data/local/tmp/slnet.sh; chmod 755 /data/local/tmp/slnet.sh");
+  sc.drain(700);
+  sc.send_line("setsid sh /data/local/tmp/slnet.sh </dev/null >/dev/null 2>&1 & setprop service.adb.tcp.port 5555; setprop ctl.restart adbd; echo SL_ADB_SETUP_DONE");
+  sc.drain(1500);
+  // Wait for ADB to come online.
+  I->adb.serial = I->serial_name();
+  bool adb_ok = false;
+  int64_t adb_end = now_ms() + 600000;
+  while (I->running && now_ms() < adb_end) {
+    I->adb.connect(I->serial_name());
+    std::string st = I->adb.state();
+    if (st == "device") { adb_ok = true; break; }
+    usleep(1500 * 1000);
+  }
+  if (!I->running) return;
+  if (!adb_ok) { setstate("error", "adb did not connect (guest network not responding)"); return; }
+  logmsg("[" + I->id + "] adb connected: " + I->serial_name());
+  // Wait for boot completion.
+  int64_t boot_end = now_ms() + 5400000;
+  while (I->running && now_ms() < boot_end) {
+    auto r = I->adb.shell("getprop sys.boot_completed", 30000);
+    if (trim(r.out) == "1") {
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->boot_completed = true;
+      I->boot_ms = wall_ms() - I->start_ms;
+      I->state = "online";
+      logmsg("[" + I->id + "] boot completed in " + std::to_string(I->boot_ms) + " ms");
+      break;
+    }
+    if (I->adb.state() != "device") I->adb.connect(I->serial_name());
+    sleep(3);
+  }
+  if (!I->running) return;
+  if (!I->boot_completed) { setstate("error", "boot did not complete in time"); return; }
+  // Watchdog: keep adb alive and (re)initialise the input channel.
+  while (I->running) {
+    sleep(6);
+    if (!I->running) break;
+    if (I->adb.state() != "device") {
+      logmsg("[" + I->id + "] adb transport lost, reconnecting");
+      I->adb.connect(I->serial_name());
+      sleep(1);
+      if (I->adb.state() == "device") {
+        std::lock_guard<std::mutex> lk(I->input_mu);
+        I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
+                      rd + "/scrcpy.log");
+        logmsg("[" + I->id + "] input channel: " + I->input.mode + (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
+      }
+    }
+  }
+}
+
+static void display_flow(Instance* I) {
+  while (I->running && I->display_on) {
+    bool ok = false;
+    int64_t t0 = now_ms();
+    std::string raw = I->adb.exec_out("screencap", 90000, &ok);
+    int64_t dt = now_ms() - t0;
+    if (ok && raw.size() >= 16) {
+      uint32_t w, h, fmt;
+      memcpy(&w, raw.data(), 4); memcpy(&h, raw.data() + 4, 4); memcpy(&fmt, raw.data() + 8, 4);
+      size_t need = 16 + (size_t)w * h * 4;
+      if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && raw.size() >= need && (fmt == 1 || fmt == 2)) {
+        std::lock_guard<std::mutex> lk(I->frame_mu);
+        I->rgba.assign(raw.begin() + 16, raw.begin() + 16 + (long)((size_t)w * h * 4));
+        I->fw = (int)w; I->fh = (int)h; I->fseq++;
+        I->frame_ms.push_back((double)dt);
+        if (I->frame_ms.size() > 90) I->frame_ms.erase(I->frame_ms.begin());
+        double sum = 0; for (double v : I->frame_ms) sum += v;
+        I->avg_frame_ms = sum / I->frame_ms.size();
+        std::vector<double> sorted = I->frame_ms;
+        std::sort(sorted.begin(), sorted.end());
+        I->p95_frame_ms = sorted[(size_t)(sorted.size() * 0.95) >= sorted.size() ? sorted.size() - 1 : (size_t)(sorted.size() * 0.95)];
+        I->fps = I->avg_frame_ms > 0 ? 1000.0 / I->avg_frame_ms : 0;
+        I->last_frame_wall = wall_ms();
+      }
+    } else {
+      usleep(700 * 1000);
+    }
+    usleep(30 * 1000);
+  }
+}
+
+static void tick_flow(Instance* I) {
+  while (I->running) {
+    usleep(4 * 1000);
+    std::vector<Action> acts;
+    {
+      std::lock_guard<std::mutex> lk(I->km_mu);
+      I->km.tick(acts);
+    }
+    if (acts.empty()) continue;
+    std::lock_guard<std::mutex> lk(I->input_mu);
+    for (auto& a : acts) I->input.send(a);
+  }
+}
+
+static void stop_instance(Instance* I) {
+  bool was = I->running.exchange(false);
+  I->display_on = false;
+  if (I->qemu_pid > 0) {
+    kill(I->qemu_pid, SIGTERM);
+    kill(I->qemu_pid, SIGCONT);
+  }
+  if (I->boot_thr.joinable()) I->boot_thr.join();
+  if (I->disp_thr.joinable()) I->disp_thr.join();
+  if (I->tick_thr.joinable()) I->tick_thr.join();
+  if (I->qemu_pid > 0 && exists("/proc/" + std::to_string(I->qemu_pid))) {
+    sleep(1);
+    kill(I->qemu_pid, SIGKILL);
+  }
+  if (!I->adb.serial.empty()) I->adb.disconnect(I->adb.serial);
+  std::lock_guard<std::mutex> lk(I->mu);
+  I->qemu_pid = 0;
+  I->state = "stopped";
+  I->boot_completed = false;
+  if (was) logmsg("[" + I->id + "] stopped");
+}
+
+static bool start_instance(Instance* I) {
+  if (I->running) return true;
+  if (!exists(g_home + "/system/sysdisk.img")) {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->state = "error";
+    I->last_error = "system image missing. Run scripts/setup.sh first.";
+    return false;
+  }
+  I->running = true;
+  I->display_on = false;
+  I->boot_completed = false;
+  I->last_error.clear();
+  I->start_ms = wall_ms();
+  I->boot_ms = 0;
+  I->frame_ms.clear();
+  I->fps = 0; I->avg_frame_ms = 0; I->p95_frame_ms = 0; I->fseq = 0;
+  I->load_keymap();
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->state = "starting";
+  }
+  I->boot_thr = std::thread([I]() {
+    boot_flow(I);
+    if (I->running && (I->state == "online" || I->state == "booting")) {
+      I->display_on = true;
+      I->disp_thr = std::thread(display_flow, I);
+      {
+        std::lock_guard<std::mutex> lk(I->input_mu);
+        I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
+                      I->run_dir() + "/scrcpy.log");
+        logmsg("[" + I->id + "] input channel: " + I->input.mode + (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
+      }
+      I->tick_thr = std::thread(tick_flow, I);
+    }
+  });
+  return true;
+}
+
+// ---------------------------------------------------------------- manager state
+static std::mutex g_mu;
+static std::map<std::string, std::shared_ptr<Instance>> g_inst;
+static int g_last_adb_port = 15557, g_last_scrcpy_port = 27183;
+
+static void save_instances() {
+  json arr = json::array();
+  for (auto& kv : g_inst) arr.push_back(kv.second->config_json());
+  write_file(g_home + "/instances.json", arr.dump(2));
+}
+static void load_instances() {
+  bool ok = false;
+  std::string s = read_file(g_home + "/instances.json", &ok);
+  if (!ok) return;
+  try {
+    json arr = json::parse(s);
+    for (auto& j : arr) {
+      auto I = std::make_shared<Instance>();
+      I->id = j.value("id", "");
+      if (I->id.empty()) continue;
+      I->name = j.value("name", I->id);
+      I->cpus = j.value("cpus", 2); I->mem_mb = j.value("mem_mb", 2048);
+      I->width = j.value("width", 1024); I->height = j.value("height", 768); I->dpi = j.value("dpi", 160);
+      I->renderer = j.value("renderer", "auto");
+      I->adb_port = j.value("adb_port", 15557); I->scrcpy_port = j.value("scrcpy_port", 27183);
+      I->keymap = j.value("keymap", "default"); I->autostart = j.value("autostart", false);
+      if (j.contains("gps")) I->gps = j["gps"];
+      I->adb.serial = I->serial_name();
+      g_inst[I->id] = I;
+      g_last_adb_port = std::max(g_last_adb_port, I->adb_port);
+      g_last_scrcpy_port = std::max(g_last_scrcpy_port, I->scrcpy_port);
+    }
+  } catch (...) {}
+}
+static std::shared_ptr<Instance> get_inst(const std::string& id) {
+  auto it = g_inst.find(id);
+  return it == g_inst.end() ? nullptr : it->second;
+}
+static json err_json(const std::string& msg, int code = 400) {
+  return json{{"error", msg}, {"ok", false}, {"_status", code}};
+}
+static HttpResp from_json(const json& j) {
+  int status = 200;
+  json c = j;
+  if (c.contains("_status")) { status = c["_status"].get<int>(); c.erase("_status"); }
+  return HttpResp::json(c.dump(), status);
+}
+
+// ---------------------------------------------------------------- input dispatch
+static json dispatch_input(Instance* I, const json& ev) {
+  int64_t t0 = now_us();
+  std::vector<Action> acts;
+  std::string type = ev.value("type", "key");
+  std::string key = ev.value("key", "");
+  std::string action = ev.value("action", "down");
+  {
+    std::lock_guard<std::mutex> lk(I->km_mu);
+    if (type == "key" || type == "gamepad") {
+      if (action == "down") I->km.key_down(key, acts); else I->km.key_up(key, acts);
+    } else if (type == "mouse_move") {
+      I->km.mouse_move(ev.value("dx", 0.0), ev.value("dy", 0.0), acts);
+    } else if (type == "mouse_button") {
+      I->km.mouse_button(key, action == "down", acts);
+    } else if (type == "tap") {
+      Action a; a.kind = "tap"; a.x = ev.value("x", 0.5); a.y = ev.value("y", 0.5);
+      a.duration_ms = ev.value("duration_ms", 30); a.cursor = ev.value("cursor", "0"); acts.push_back(a);
+    } else if (type == "swipe") {
+      Action a; a.kind = "swipe"; a.x = ev.value("x", 0.5); a.y = ev.value("y", 0.5);
+      a.x2 = ev.value("x2", 0.5); a.y2 = ev.value("y2", 0.5); a.duration_ms = ev.value("duration_ms", 150);
+      acts.push_back(a);
+    } else if (type == "keycode") {
+      Action a; a.kind = "key"; a.key = key; acts.push_back(a);
+    } else if (type == "text") {
+      Action a; a.kind = "text"; a.text = ev.value("text", ""); acts.push_back(a);
+    }
+  }
+  int64_t t1 = now_us();
+  uint64_t inject_ns = 0;
+  if (I->input.ready()) {
+    std::lock_guard<std::mutex> lk(I->input_mu);
+    for (auto& a : acts) inject_ns += (uint64_t)(I->input.send(a) * 1000.0);
+  }
+  I->input_events++;
+  I->input_proc_ns += (uint64_t)(t1 - t0);
+  I->input_inject_ns += inject_ns;
+  json aj = json::array();
+  for (auto& a : acts) aj.push_back(action_to_json(a));
+  double aim_x = 0.5, aim_y = 0.5; bool aim_on = false;
+  {
+    std::lock_guard<std::mutex> lk(I->km_mu);
+    aim_x = I->km.aim_x(); aim_y = I->km.aim_y(); aim_on = I->km.aim_active();
+  }
+  return json{{"ok", true}, {"actions", aj}, {"proc_us", t1 - t0}, {"inject_us", inject_ns / 1000},
+              {"mode", I->input.mode}, {"aim", json{{"x", aim_x}, {"y", aim_y}, {"active", aim_on}}}};
+}
+
+// ---------------------------------------------------------------- API handlers
+static json instance_list() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  json arr = json::array();
+  for (auto& kv : g_inst) arr.push_back(kv.second->summary());
+  return arr;
+}
+
+static json do_install(Instance* I, const std::string& path, const std::string& obb_pkg) {
+  json out{{"ok", false}, {"steps", json::array()}};
+  if (!I->boot_completed) { out["error"] = "instance is not online"; return out; }
+  if (!exists(path)) { out["error"] = "file not found: " + path; return out; }
+  std::string lp = lower(path);
+  Adb& adb = I->adb;
+  auto step = [&](const std::string& s) { out["steps"].push_back(s); logmsg("[" + I->id + "] install: " + s); };
+  if (ends_with(lp, ".apk")) {
+    adb.push(path, "/data/local/tmp/stacklinux_install.apk", 120000);
+    auto r = adb.shell("pm install -r -g /data/local/tmp/stacklinux_install.apk", 300000);
+    step("pm install: " + trim(r.out + " " + r.err));
+    out["ok"] = r.out.find("Success") != std::string::npos;
+  } else if (ends_with(lp, ".xapk") || ends_with(lp, ".zip") || ends_with(lp, ".apks")) {
+    std::string tmp = g_home + "/tmp/xapk_" + std::to_string(wall_ms());
+    mkdirs(tmp);
+    auto xr = run({"python3", "-m", "zipfile", "-e", path, tmp}, 180000);
+    step("extract: exit " + std::to_string(xr.exit_code));
+    std::string manifest_path = tmp + "/manifest.json";
+    if (!exists(manifest_path)) {
+      // Plain zip of APKs: install every *.apk in the archive.
+      for (auto& f : list_dir(tmp)) {
+        if (ends_with(lower(f), ".apk")) {
+          adb.push(tmp + "/" + f, "/data/local/tmp/stacklinux_install.apk", 180000);
+          auto r = adb.shell("pm install -r -g /data/local/tmp/stacklinux_install.apk", 300000);
+          step("pm install " + f + ": " + trim(r.out));
+        }
+      }
+      out["ok"] = true;
+      return out;
+    }
+    json man = json::parse(read_file(manifest_path));
+    std::string pkg = man.value("package_name", "");
+    out["package"] = pkg;
+    std::vector<std::string> apks;
+    if (man.contains("split_apks") && man["split_apks"].is_array())
+      for (auto& s : man["split_apks"]) apks.push_back(s.value("file", ""));
+    else if (man.contains("apk_path"))
+      apks.push_back(man.value("apk_path", ""));
+    if (apks.empty()) {
+      for (auto& f : list_dir(tmp)) if (ends_with(lower(f), ".apk")) apks.push_back(f);
+    }
+    // Push all APKs first.
+    bool push_ok = true;
+    for (auto& a : apks) {
+      std::string f = a;
+      if (f.empty()) continue;
+      if (!exists(tmp + "/" + f)) { step("missing split " + f); continue; }
+      if (!adb.push(tmp + "/" + f, "/data/local/tmp/" + f, 180000)) push_ok = false;
+    }
+    if (apks.size() == 1) {
+      adb.push(tmp + "/" + apks[0], "/data/local/tmp/stacklinux_install.apk", 180000);
+      auto r = adb.shell("pm install -r -g /data/local/tmp/stacklinux_install.apk", 300000);
+      step("pm install: " + trim(r.out + " " + r.err));
+      out["ok"] = r.out.find("Success") != std::string::npos;
+    } else {
+      auto cr = adb.shell("pm install-create -r -g", 60000);
+      std::string so = trim(cr.out + " " + cr.err);
+      step("install-create: " + so);
+      auto lb = so.find('[');
+      auto rb = so.find(']');
+      if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
+        std::string sid = so.substr(lb + 1, rb - lb - 1);
+        bool all_ok = true;
+        for (auto& a : apks) {
+          if (a.empty()) continue;
+          auto wr = adb.shell("pm install-write " + sid + " " + a + " /data/local/tmp/" + a, 180000);
+          step("install-write " + a + ": " + trim(wr.out + " " + wr.err));
+          if (wr.out.find("Success") == std::string::npos) all_ok = false;
+        }
+        auto cm = adb.shell("pm install-commit " + sid, 300000);
+        step("install-commit: " + trim(cm.out + " " + cm.err));
+        out["ok"] = all_ok && cm.out.find("Success") != std::string::npos;
+      }
+    }
+    // Expansion (OBB) files.
+    if (man.contains("expansions") && man["expansions"].is_array()) {
+      for (auto& e : man["expansions"]) {
+        std::string file = e.value("file", "");
+        std::string ip = e.value("install_path", "");
+        if (file.empty()) continue;
+        std::string dest = "/sdcard/" + ip;
+        if (dest.back() != '/') {
+          auto sl = dest.find_last_of('/');
+          if (sl != std::string::npos) adb.shell("mkdir -p " + sh_quote(dest.substr(0, sl)), 20000);
+        } else {
+          adb.shell("mkdir -p " + sh_quote(dest), 20000);
+        }
+        bool okp = adb.push(tmp + "/" + file, dest, 600000);
+        step("push obb " + file + " -> " + dest + (okp ? " ok" : " failed"));
+        if (!okp) out["ok"] = false;
+      }
+    }
+  } else if (ends_with(lp, ".obb")) {
+    if (obb_pkg.empty()) { out["error"] = "an .obb needs \"package\" (target package name) in the request"; return out; }
+    std::string fn = path.substr(path.find_last_of('/') + 1);
+    adb.shell("mkdir -p /sdcard/Android/obb/" + sh_quote(obb_pkg), 20000);
+    bool ok = adb.push(path, "/sdcard/Android/obb/" + obb_pkg + "/" + fn, 600000);
+    step("push obb -> /sdcard/Android/obb/" + obb_pkg + "/" + fn + (ok ? " ok" : " failed"));
+    out["ok"] = ok;
+  } else {
+    out["error"] = "unsupported file type (use .apk, .xapk, .apks, .zip or .obb)";
+  }
+  return out;
+}
+
+static json list_files_shared() {
+  json arr = json::array();
+  std::string dir = g_home + "/shared";
+  mkdirs(dir);
+  for (auto& f : list_dir(dir)) {
+    if (f[0] == '.') continue;
+    arr.push_back({{"name", f}, {"size", file_size(dir + "/" + f)}, {"dir", is_dir(dir + "/" + f)}});
+  }
+  return arr;
+}
+
+static json guest_ls(Instance* I, const std::string& dir) {
+  json arr = json::array();
+  auto r = I->adb.shell("ls -l " + sh_quote(dir) + " 2>/dev/null", 30000);
+  for (auto& line : split(r.out, '\n')) {
+    auto t = trim(line);
+    auto parts = split(t, ' ');
+    if (parts.size() < 8 || t.find("total") == 0) continue;
+    std::string name = parts.back();
+    long long size = 0;
+    try { size = std::stoll(parts.size() >= 5 ? parts[4] : "0"); } catch (...) {}
+    arr.push_back({{"name", name}, {"size", size}, {"dir", parts[0].rfind("d", 0) == 0}});
+  }
+  return arr;
+}
+
+static json do_gps(Instance* I, const json& body) {
+  double lat = body.value("lat", I->gps.value("lat", 0.0));
+  double lon = body.value("lon", I->gps.value("lon", 0.0));
+  double alt = body.value("alt", I->gps.value("alt", 0.0));
+  double acc = body.value("accuracy", I->gps.value("accuracy", 5.0));
+  std::string pkg = body.value("package", I->gps.value("package", ""));
+  bool enabled = body.value("enabled", true);
+  json out{{"ok", true}, {"lat", lat}, {"lon", lon}, {"alt", alt}, {"accuracy", acc}, {"package", pkg}, {"enabled", enabled}};
+  std::string notes;
+  std::string method = "none";
+  if (I->boot_completed) {
+    Adb& adb = I->adb;
+    if (enabled) {
+      auto s1 = adb.shell("settings put secure mock_location 1", 20000);
+      if (s1.exit_code == 0) { method = "android-mock-location"; notes += "mock_location setting enabled; "; }
+      if (!pkg.empty()) {
+        auto s2 = adb.shell("appops set " + sh_quote(pkg) + " android:mock_location allow", 20000);
+        notes += "appops mock_location for " + pkg + ": " + (s2.exit_code == 0 ? trim(s2.out + s2.err) : "failed") + "; ";
+      }
+      // Emulator console geo fix: works when the guest image exposes an emulator console.
+      auto s3 = adb.run({"emu", "geo", "fix", std::to_string(lon), std::to_string(lat), std::to_string(alt)}, 8000);
+      std::string eo = trim(s3.out + s3.err);
+      if (s3.exit_code == 0 && lower(eo).find("error") == std::string::npos && lower(eo).find("ko:") == std::string::npos && !eo.empty()) {
+        notes += "geo fix delivered to emulator console; ";
+        method = "emulator-console";
+      } else {
+        notes += "emulator console geo fix unavailable (Android-x86 has no GPS HAL); ";
+      }
+      auto s4 = adb.shell("dumpsys location 2>/dev/null | grep -m1 -iE 'gps provider|mock' | head -2", 20000);
+      notes += "provider: " + trim(s4.out) + "; ";
+    } else {
+      adb.shell("settings put secure mock_location 0", 20000);
+      notes += "mock_location disabled; ";
+    }
+  } else {
+    notes += "instance offline: coordinates stored only; ";
+  }
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->gps = json{{"lat", lat}, {"lon", lon}, {"alt", alt}, {"accuracy", acc}, {"package", pkg}, {"enabled", enabled}};
+  }
+  out["method"] = method;
+  out["notes"] = trim(notes);
+  out["applied"] = (enabled && method != "none");
+  return out;
+}
+
+static json do_benchmark(const std::string& id, int seconds) {
+  auto I = get_inst(id);
+  if (!I) return err_json("instance not found", 404);
+  bool started_here = false;
+  int64_t t_start = wall_ms();
+  if (!I->running) { started_here = true; start_instance(I.get()); }
+  // wait for online
+  int64_t end = now_ms() + 1800000;
+  while (I->running && !I->boot_completed && now_ms() < end) sleep(1);
+  if (!I->boot_completed) return err_json("instance did not become online");
+  json j{{"instance", id}, {"ts", wall_ms()}, {"cpu_kind", exists("/dev/kvm") ? "kvm" : "tcg"}, {"gpu", I->gpu_used},
+         {"cpus", I->cpus}, {"mem_mb", I->mem_mb}, {"boot_ms", I->boot_ms}};
+  // Frame timing sample.
+  uint64_t s0 = I->fseq;
+  int64_t f0 = now_ms();
+  sleep(seconds);
+  uint64_t s1 = I->fseq;
+  int64_t f1 = now_ms();
+  int frames = (int)(s1 - s0);
+  j["display"] = {{"frames", frames}, {"seconds", (f1 - f0) / 1000.0},
+                  {"fps", frames * 1000.0 / std::max<int64_t>(1, f1 - f0)},
+                  {"avg_frame_ms", I->avg_frame_ms}, {"p95_frame_ms", I->p95_frame_ms},
+                  {"pipeline", "adb exec-out screencap (software fallback)"}};
+  // Input sample: 12 raw taps, measure host-side injection and keymap processing.
+  std::vector<double> inj, proc;
+  for (int i = 0; i < 12; i++) {
+    json ev{{"type", "tap"}, {"x", 0.5 + 0.01 * (i - 6)}, {"y", 0.5}, {"duration_ms", 20}};
+    json r = dispatch_input(I.get(), ev);
+    inj.push_back(r.value("inject_us", 0.0));
+    proc.push_back(r.value("proc_us", 0.0));
+    usleep(30 * 1000);
+  }
+  auto avg = [](const std::vector<double>& v) { double s = 0; for (double x : v) s += x; return v.empty() ? 0.0 : s / v.size(); };
+  j["input"] = {{"mode", I->input.mode}, {"raw_tap_avg_us", avg(inj)}, {"keymap_proc_avg_us", avg(proc)},
+                {"events_total", (uint64_t)I->input_events},
+                {"keymap_proc_avg_us_all", I->input_events ? (double)I->input_proc_ns / 1000.0 / I->input_events : 0.0},
+                {"inject_avg_us_all", I->input_events ? (double)I->input_inject_ns / 1000.0 / I->input_events : 0.0}};
+  j["host_mem"] = {{"daemon_rss_kb", proc_rss_kb(getpid())}, {"qemu_rss_kb", proc_rss_kb(I->qemu_pid)}};
+  auto mi = I->adb.shell("cat /proc/meminfo | head -5", 20000);
+  j["guest_mem"] = trim(mi.out);
+  j["wall_s"] = (wall_ms() - t_start) / 1000.0;
+  j["started_by_bench"] = started_here;
+  mkdirs(g_home + "/benchmarks");
+  std::string path = g_home + "/benchmarks/bench_" + std::to_string(wall_ms()) + ".json";
+  write_file(path, j.dump(2));
+  j["saved"] = path;
+  return j;
+}
+
+// ---------------------------------------------------------------- main
+int main(int argc, char** argv) {
+  signal(SIGPIPE, SIG_IGN);
+  srand((unsigned)time(nullptr));
+  int port = 19400;
+  g_root = getenv("SL_ROOT") ? getenv("SL_ROOT") : ".";
+  g_sys = getenv("SL_SYS") ? getenv("SL_SYS") : g_root + "/.toolchain/sys";
+  g_home = getenv("SL_HOME") ? getenv("SL_HOME") : g_root + "/data";
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (a == "--port" && i + 1 < argc) port = atoi(argv[++i]);
+    else if (a == "--home" && i + 1 < argc) g_home = argv[++i];
+    else if (a == "--root" && i + 1 < argc) g_root = argv[++i];
+    else if (a == "--version") { printf("stacklinuxd 1.0.0\n"); return 0; }
+  }
+  for (auto d : {"/instances", "/keymaps", "/shared", "/screenshots", "/recordings", "/benchmarks", "/uploads", "/tmp", "/system"})
+    mkdirs(g_home + d);
+  seed_default_keymaps();
+  load_instances();
+  logmsg("stacklinuxd starting: home=" + g_home + " root=" + g_root + " sys=" + g_sys + " port=" + std::to_string(port));
+  {
+    json caps = host_caps();
+    logmsg(std::string("host caps: kvm=") + (caps["kvm"].get<bool>() ? "yes" : "no") + " gpu=" + (caps["gpu_render_node"].get<bool>() ? "yes" : "no") +
+           " x11=" + (caps["x11"].get<bool>() ? "yes" : "no") + " wayland=" + (caps["wayland"].get<bool>() ? "yes" : "no") + " qemu=" + caps["qemu"].get<std::string>());
+  }
+
+  HttpServer srv;
+
+  srv.route("GET", "/api/status", [&](const HttpReq&) {
+    json j{{"ok", true}, {"name", "stacklinuxd"}, {"version", "1.0.0"}, {"pid", getpid()},
+           {"uptime_s", (wall_ms() - g_started_ms) / 1000}, {"rss_kb", proc_rss_kb(getpid())},
+           {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
+    return from_json(j);
+  });
+
+  srv.route("GET", "/api/instances", [&](const HttpReq&) { return from_json(json{{"instances", instance_list()}}); });
+
+  srv.route("POST", "/api/instances", [&](const HttpReq& req) {
+    json b;
+    try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto I = std::make_shared<Instance>();
+    I->id = b.value("id", "");
+    if (I->id.empty()) I->id = "inst-" + random_hex(4);
+    if (g_inst.count(I->id)) return from_json(err_json("instance id already exists", 409));
+    I->name = b.value("name", "StackLinux " + I->id);
+    I->cpus = std::max(1, b.value("cpus", 2));
+    I->mem_mb = std::max(512, b.value("mem_mb", 2048));
+    I->width = b.value("width", 1024); I->height = b.value("height", 768); I->dpi = b.value("dpi", 160);
+    I->renderer = b.value("renderer", "auto");
+    I->keymap = b.value("keymap", "default");
+    I->autostart = b.value("autostart", false);
+    I->adb_port = ++g_last_adb_port;
+    I->scrcpy_port = ++g_last_scrcpy_port;
+    I->adb.serial = I->serial_name();
+    g_inst[I->id] = I;
+    save_instances();
+    return from_json(json{{"ok", true}, {"instance", I->summary()}});
+  });
+
+  srv.route("GET", "/api/instances/:id", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    return from_json(json{{"ok", true}, {"instance", I->summary()}});
+  });
+
+  srv.route("DELETE", "/api/instances/:id", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    stop_instance(I.get());
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_inst.erase(req.params.at("id"));
+    save_instances();
+    return from_json(json{{"ok", true}});
+  });
+
+  srv.route("POST", "/api/instances/:id/start", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    bool ok = start_instance(I.get());
+    return from_json(json{{"ok", ok}, {"state", I->state}, {"error", I->last_error}});
+  });
+
+  srv.route("POST", "/api/instances/:id/stop", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    stop_instance(I.get());
+    return from_json(json{{"ok", true}, {"state", "stopped"}});
+  });
+
+  srv.route("POST", "/api/instances/:id/clone", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    json b;
+    try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto N = std::make_shared<Instance>();
+    N->id = b.value("id", "inst-" + random_hex(4));
+    if (g_inst.count(N->id)) return from_json(err_json("instance id already exists", 409));
+    N->name = b.value("name", I->name + " copy");
+    N->cpus = b.value("cpus", I->cpus); N->mem_mb = b.value("mem_mb", I->mem_mb);
+    N->width = b.value("width", I->width); N->height = b.value("height", I->height); N->dpi = b.value("dpi", I->dpi);
+    N->renderer = b.value("renderer", I->renderer); N->keymap = b.value("keymap", I->keymap);
+    N->autostart = b.value("autostart", false);
+    N->adb_port = ++g_last_adb_port; N->scrcpy_port = ++g_last_scrcpy_port;
+    N->adb.serial = N->serial_name();
+    // Clone the data disk when the source already has a provisioned /data so the copy boots faster.
+    std::string src = I->run_dir() + "/data.img", dst = N->run_dir() + "/data.img";
+    mkdirs(N->run_dir());
+    if (exists(src) && I->boot_completed) {
+      auto cr = run({"cp", "--reflink=auto", src, dst}, 300000);
+      if (cr.exit_code != 0) run({"cp", src, dst}, 300000);
+    }
+    g_inst[N->id] = N;
+    save_instances();
+    logmsg("cloned instance " + I->id + " -> " + N->id);
+    return from_json(json{{"ok", true}, {"instance", N->summary()}});
+  });
+
+  srv.route("POST", "/api/instances/:id/config", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    json b;
+    try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->name = b.value("name", I->name);
+      I->keymap = b.value("keymap", I->keymap);
+      I->autostart = b.value("autostart", I->autostart);
+      if (!I->running) {
+        I->cpus = std::max(1, b.value("cpus", I->cpus));
+        I->mem_mb = std::max(512, b.value("mem_mb", I->mem_mb));
+        I->width = b.value("width", I->width);
+        I->height = b.value("height", I->height);
+        I->dpi = b.value("dpi", I->dpi);
+        I->renderer = b.value("renderer", I->renderer);
+      }
+    }
+    I->load_keymap();
+    save_instances();
+    return from_json(json{{"ok", true}, {"instance", I->summary()}});
+  });
+
+  srv.route("GET", "/api/instances/:id/frame", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return HttpResp::json("{\"error\":\"instance not found\"}", 404);
+    auto q = req.query_params();
+    std::string format = q.count("format") ? q["format"] : "rgba";
+    std::vector<uint8_t> px;
+    int w = 0, h = 0; uint64_t seq = 0; double fps = 0, avg = 0;
+    {
+      std::lock_guard<std::mutex> lk(I->frame_mu);
+      px = I->rgba; w = I->fw; h = I->fh; seq = I->fseq; fps = I->fps; avg = I->avg_frame_ms;
+    }
+    if (px.empty()) return HttpResp::json("{\"error\":\"no frame yet\",\"state\":\"" + I->state + "\"}", 404);
+    HttpResp r;
+    std::string hdr = "X-Width: " + std::to_string(w) + "\r\nX-Height: " + std::to_string(h) + "\r\nX-Seq: " + std::to_string(seq) +
+                      "\r\nX-Fps: " + std::to_string(fps) + "\r\nX-Frame-Ms: " + std::to_string(avg) + "\r\n";
+    // Header map values must not contain CRLF; HttpServer adds ": " itself.
+    r.headers["X-Width"] = std::to_string(w);
+    r.headers["X-Height"] = std::to_string(h);
+    r.headers["X-Seq"] = std::to_string(seq);
+    r.headers["X-Fps"] = std::to_string(fps);
+    r.headers["X-Frame-Ms"] = std::to_string(avg);
+    if (format == "png") {
+      r.ctype = "image/png";
+      r.body = encode_png(px.data(), w, h);
+    } else {
+      r.ctype = "application/octet-stream";
+      r.body.assign((const char*)px.data(), px.size());
+    }
+    return r;
+  });
+
+  srv.route("POST", "/api/instances/:id/screenshot", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    std::vector<uint8_t> px;
+    int w = 0, h = 0;
+    {
+      std::lock_guard<std::mutex> lk(I->frame_mu);
+      px = I->rgba; w = I->fw; h = I->fh;
+    }
+    if (px.empty() && I->boot_completed) {
+      auto raw = I->adb.exec_out("screencap", 60000);
+      if (raw.size() >= 16) {
+        uint32_t ww, hh; memcpy(&ww, raw.data(), 4); memcpy(&hh, raw.data() + 4, 4);
+        if (raw.size() >= 16 + (size_t)ww * hh * 4) {
+          px.assign(raw.begin() + 16, raw.begin() + 16 + (long)((size_t)ww * hh * 4)); w = (int)ww; h = (int)hh;
+        }
+      }
+    }
+    if (px.empty()) return from_json(err_json("no frame available (instance offline?)", 409));
+    std::string png = encode_png(px.data(), w, h);
+    std::string path = g_home + "/screenshots/shot_" + I->id + "_" + std::to_string(wall_ms()) + ".png";
+    write_file(path, png);
+    json b; try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) {}
+    if (b.value("inline", false)) {
+      HttpResp r; r.ctype = "image/png"; r.body = png; return r;
+    }
+    return from_json(json{{"ok", true}, {"path", path}, {"width", w}, {"height", h}, {"bytes", png.size()}});
+  });
+
+  srv.route("GET", "/api/instances/:id/apps", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    auto r = I->adb.shell("pm list packages -3", 60000);
+    json apps = json::array();
+    for (auto& line : split(r.out, '\n')) {
+      std::string t = trim(line);
+      if (!starts_with(t, "package:")) continue;
+      std::string pkg = t.substr(8);
+      std::string label = pkg;
+      auto dot = pkg.find_last_of('.');
+      if (dot != std::string::npos && dot + 1 < pkg.size()) label = pkg.substr(dot + 1);
+      apps.push_back({{"package", pkg}, {"label", label}, {"version", ""}});
+    }
+    return from_json(json{{"ok", true}, {"apps", apps}});
+  });
+
+  srv.route("GET", "/api/instances/:id/packages", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    auto r = I->adb.shell("pm list packages", 60000);
+    json arr = json::array();
+    for (auto& line : split(r.out, '\n')) {
+      std::string t = trim(line);
+      if (starts_with(t, "package:")) arr.push_back(t.substr(8));
+    }
+    return from_json(json{{"ok", true}, {"packages", arr}});
+  });
+
+  srv.route("POST", "/api/instances/:id/launch", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::string pkg = b.value("package", "");
+    if (pkg.empty()) return from_json(err_json("package required"));
+    auto r = I->adb.shell("monkey -p " + sh_quote(pkg) + " -c android.intent.category.LAUNCHER 1", 60000);
+    std::string o = trim(r.out + " " + r.err);
+    bool ok = o.find("Events injected: 1") != std::string::npos;
+    return from_json(json{{"ok", ok}, {"package", pkg}, {"output", o}});
+  });
+
+  srv.route("GET", "/api/instances/:id/window", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    auto r = I->adb.shell("dumpsys activity activities", 60000);
+    // Report the focused task bounds and freeform support, for per-app windows.
+    std::string focus, bounds;
+    for (auto& line : split(r.out, '\n')) {
+      auto t = trim(line);
+      if (focus.empty() && t.find("mResumedActivity") != std::string::npos) focus = t;
+      if (bounds.empty() && t.find("bounds=[") != std::string::npos) bounds = t.substr(t.find("bounds=["));
+    }
+    auto r2 = I->adb.shell("settings get global enable_freeform_support", 20000);
+    return from_json(json{{"ok", true}, {"resumed", focus}, {"bounds", trim(bounds)},
+                          {"freeform_enabled", trim(r2.out) == "1"}});
+  });
+
+  srv.route("POST", "/api/instances/:id/freeform", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    std::string o1 = trim(I->adb.shell("settings put global enable_freeform_support 1; settings put global force_resizable_activities 1", 30000).out);
+    return from_json(json{{"ok", true}, {"output", o1}});
+  });
+
+  srv.route("POST", "/api/instances/:id/input", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    return from_json(dispatch_input(I.get(), b));
+  });
+
+  srv.route("GET", "/api/instances/:id/keymap/state", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    std::lock_guard<std::mutex> lk(I->km_mu);
+    json binds = json::array();
+    for (auto& b : I->km.keymap().bindings) binds.push_back(binding_to_json(b));
+    return from_json(json{{"ok", true}, {"name", I->km.keymap().name}, {"game", I->km.keymap().game},
+                          {"bindings", binds}, {"aim", json{{"x", I->km.aim_x()}, {"y", I->km.aim_y()}, {"active", I->km.aim_active()}}},
+                          {"screen", json{{"width", I->width}, {"height", I->height}}},
+                          {"input_mode", I->input.mode}, {"input_error", I->input.last_error}});
+  });
+
+  srv.route("POST", "/api/instances/:id/keymap/assign", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::string name = b.value("name", "default");
+    I->keymap = name;
+    I->load_keymap();
+    save_instances();
+    return from_json(json{{"ok", true}, {"keymap", name}});
+  });
+
+  srv.route("GET", "/api/keymaps", [&](const HttpReq&) {
+    json arr = json::array();
+    for (auto& f : list_dir(g_home + "/keymaps")) {
+      if (!ends_with(f, ".json")) continue;
+      bool ok = false;
+      std::string s = read_file(g_home + "/keymaps/" + f, &ok);
+      if (!ok) continue;
+      try {
+        json j = json::parse(s);
+        arr.push_back({{"name", j.value("name", f.substr(0, f.size() - 5))}, {"game", j.value("game", "")},
+                       {"bindings", j.contains("bindings") ? j["bindings"].size() : 0}});
+      } catch (...) {}
+    }
+    return from_json(json{{"ok", true}, {"keymaps", arr}});
+  });
+
+  srv.route("GET", "/api/keymaps/:name", [&](const HttpReq& req) {
+    std::string name = req.params.at("name");
+    std::string s = read_file(g_home + "/keymaps/" + name + ".json");
+    if (s.empty()) return from_json(err_json("keymap not found", 404));
+    try { return from_json(json{{"ok", true}, {"keymap", json::parse(s)}}); }
+    catch (...) { return from_json(err_json("keymap file is invalid JSON")); }
+  });
+
+  srv.route("PUT", "/api/keymaps/:name", [&](const HttpReq& req) {
+    std::string name = req.params.at("name");
+    json km;
+    try { km = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    km["name"] = name;
+    Keymap parsed;
+    try { parsed = keymap_from_json(km); } catch (const std::exception& e) { return from_json(err_json(std::string("bad keymap: ") + e.what())); }
+    for (auto& b : parsed.bindings) {
+      static const std::set<std::string> modes = {"tap", "repeat_tap", "dpad", "aim", "cast", "macro", "gamepad"};
+      if (!modes.count(b.mode)) return from_json(err_json("unknown binding mode '" + b.mode + "' for key '" + b.key + "'"));
+      if (b.key.empty()) return from_json(err_json("binding without key"));
+    }
+    write_file(g_home + "/keymaps/" + name + ".json", km.dump(2));
+    int live = 0;
+    for (auto& kv : g_inst) {
+      if (kv.second->keymap == name) { kv.second->load_keymap(); live++; }
+    }
+    return from_json(json{{"ok", true}, {"name", name}, {"bindings", parsed.bindings.size()}, {"instances_updated", live}});
+  });
+
+  srv.route("DELETE", "/api/keymaps/:name", [&](const HttpReq& req) {
+    std::string name = req.params.at("name");
+    unlink((g_home + "/keymaps/" + name + ".json").c_str());
+    return from_json(json{{"ok", true}});
+  });
+
+  srv.route("POST", "/api/instances/:id/install", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    return from_json(do_install(I.get(), b.value("path", ""), b.value("package", "")));
+  });
+
+  srv.route("POST", "/api/upload", [&](const HttpReq& req) {
+    auto q = req.query_params();
+    std::string name = q.count("name") ? q["name"] : ("upload_" + std::to_string(wall_ms()) + ".bin");
+    name = replace_all(name, "/", "_");
+    name = replace_all(name, "..", "_");
+    std::string path = g_home + "/uploads/" + name;
+    if (!write_file(path, req.body)) return from_json(err_json("could not write upload", 500));
+    return from_json(json{{"ok", true}, {"path", path}, {"bytes", req.body.size()}});
+  });
+
+  srv.route("GET", "/api/instances/:id/files", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    auto q = req.query_params();
+    std::string which = q.count("dir") ? q["dir"] : "shared";
+    if (which == "guest") {
+      if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+      std::string dir = q.count("path") ? q["path"] : "/sdcard/StackLinux";
+      return from_json(json{{"ok", true}, {"dir", dir}, {"files", guest_ls(I.get(), dir)}});
+    }
+    return from_json(json{{"ok", true}, {"files", list_files_shared()}});
+  });
+
+  srv.route("POST", "/api/instances/:id/files/push", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::string name = b.value("name", "");
+    std::string local = g_home + "/shared/" + name;
+    if (name.empty() || name.find('/') != std::string::npos || !exists(local)) return from_json(err_json("shared file not found: " + name));
+    I->adb.shell("mkdir -p /sdcard/StackLinux", 20000);
+    bool ok = I->adb.push(local, "/sdcard/StackLinux/" + name, 300000);
+    return from_json(json{{"ok", ok}, {"name", name}, {"guest_path", "/sdcard/StackLinux/" + name}});
+  });
+
+  srv.route("POST", "/api/instances/:id/files/pull", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::string name = b.value("name", "");
+    std::string gpath = b.value("path", "/sdcard/StackLinux/" + name);
+    if (name.empty()) name = gpath.substr(gpath.find_last_of('/') + 1);
+    std::string local = g_home + "/shared/" + replace_all(name, "/", "_");
+    bool ok = I->adb.pull(gpath, local, 300000);
+    return from_json(json{{"ok", ok}, {"name", name}, {"local", local}});
+  });
+
+  srv.route("POST", "/api/instances/:id/record/start", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    json b; try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) {}
+    if (I->rec_pid > 0) return from_json(err_json("recording already running", 409));
+    int bitrate = b.value("bitrate", 4000000);
+    int limit = b.value("time_limit", 180);
+    std::string out = "/data/local/tmp/stacklinux_rec.mp4";
+    I->adb.shell("rm -f " + out, 15000);
+    std::string cmd = "screenrecord --bit-rate " + std::to_string(bitrate) + " --time-limit " + std::to_string(limit) +
+                      " --size " + std::to_string(I->width) + "x" + std::to_string(I->height) + " " + out;
+    I->rec_pid = spawn_bg({adb_bin(), "-s", I->serial_name(), "shell", cmd}, I->run_dir() + "/record.log");
+    I->rec_file = out;
+    I->rec_started = wall_ms();
+    logmsg("[" + I->id + "] recording started (" + cmd + ")");
+    return from_json(json{{"ok", true}, {"pid", I->rec_pid}, {"device_path", out}});
+  });
+
+  srv.route("POST", "/api/instances/:id/record/stop", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (I->rec_pid <= 0) return from_json(err_json("no recording in progress", 409));
+    I->adb.shell("pkill -INT screenrecord", 15000);
+    sleep(3);
+    if (I->rec_pid > 0) { kill(I->rec_pid, SIGTERM); }
+    I->rec_pid = 0;
+    std::string local = g_home + "/recordings/rec_" + I->id + "_" + std::to_string(wall_ms()) + ".mp4";
+    bool ok = I->adb.pull(I->rec_file, local, 300000);
+    int64_t sz = ok ? file_size(local) : -1;
+    I->adb.shell("rm -f " + I->rec_file, 15000);
+    logmsg("[" + I->id + "] recording stopped, pulled=" + std::string(ok ? "yes" : "no") + " bytes=" + std::to_string(sz));
+    return from_json(json{{"ok", ok}, {"path", local}, {"bytes", sz}, {"seconds", (wall_ms() - I->rec_started) / 1000.0}});
+  });
+
+  srv.route("POST", "/api/instances/:id/gps", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    json b; try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    return from_json(do_gps(I.get(), b));
+  });
+
+  srv.route("GET", "/api/instances/:id/gps", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    std::lock_guard<std::mutex> lk(I->mu);
+    return from_json(json{{"ok", true}, {"gps", I->gps}});
+  });
+
+  srv.route("POST", "/api/instances/:id/root", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    bool en = b.value("enabled", true);
+    auto r = I->adb.run({en ? "root" : "unroot"}, 30000);
+    sleep(3);
+    I->adb.connect(I->serial_name());
+    auto id = I->adb.shell("id -u", 20000);
+    std::string uid = trim(id.out);
+    bool root = uid == "0";
+    {
+      std::lock_guard<std::mutex> lk(I->input_mu);
+      I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height, I->run_dir() + "/scrcpy.log");
+    }
+    logmsg("[" + I->id + "] root toggle -> " + (en ? "on" : "off") + " (adb shell uid " + uid + ")");
+    return from_json(json{{"ok", root == en}, {"root", root}, {"uid", uid}, {"output", trim(r.out + " " + r.err)}});
+  });
+
+  srv.route("GET", "/api/instances/:id/root", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(json{{"ok", true}, {"root", false}, {"online", false}});
+    auto id = I->adb.shell("id -u", 20000);
+    return from_json(json{{"ok", true}, {"root", trim(id.out) == "0"}, {"uid", trim(id.out)}, {"online", true}});
+  });
+
+  srv.route("POST", "/api/bench", [&](const HttpReq& req) {
+    json b; try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::string id = b.value("instance", "");
+    if (id.empty()) {
+      std::lock_guard<std::mutex> lk(g_mu);
+      if (g_inst.empty()) return from_json(err_json("no instances: create one first"));
+      id = g_inst.begin()->first;
+    }
+    return from_json(do_benchmark(id, b.value("seconds", 8)));
+  });
+
+  srv.route("GET", "/api/benchmarks", [&](const HttpReq&) {
+    json arr = json::array();
+    for (auto& f : list_dir(g_home + "/benchmarks")) {
+      if (!ends_with(f, ".json")) continue;
+      try { arr.push_back(json::parse(read_file(g_home + "/benchmarks/" + f))); } catch (...) {}
+    }
+    return from_json(json{{"ok", true}, {"benchmarks", arr}});
+  });
+
+  srv.route("GET", "/api/logs", [&](const HttpReq& req) {
+    auto q = req.query_params();
+    int lines = q.count("lines") ? atoi(q["lines"].c_str()) : 120;
+    std::string s = read_file(g_home + "/daemon.log");
+    auto v = split(s, '\n');
+    int from = std::max(0, (int)v.size() - lines);
+    std::string out;
+    for (int i = from; i < (int)v.size(); i++) out += v[i] + "\n";
+    return HttpResp::text(out);
+  });
+
+  srv.route("POST", "/api/shutdown", [&](const HttpReq&) {
+    logmsg("shutdown requested via API");
+    new std::thread([]() {
+      sleep(1);
+      std::lock_guard<std::mutex> lk(g_mu);
+      for (auto& kv : g_inst) stop_instance(kv.second.get());
+      _exit(0);
+    });
+    return from_json(json{{"ok", true}});
+  });
+
+  if (!srv.start(port)) {
+    fprintf(stderr, "stacklinuxd: cannot bind 127.0.0.1:%d: %s\n", port, strerror(errno));
+    return 1;
+  }
+  // Autostart marked instances.
+  for (auto& kv : g_inst)
+    if (kv.second->autostart) start_instance(kv.second.get());
+  srv.run();
+  return 0;
+}

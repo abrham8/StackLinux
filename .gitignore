@@ -1,0 +1,17 @@
+# Large, rebuildable or runtime-only files
+.toolchain/
+data/
+logs/
+build/
+*.o
+*.so
+*.a
+*.img
+*.qcow2
+*.iso
+*.zip
+*.tar
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
