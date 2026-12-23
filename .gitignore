@@ -12,6 +12,8 @@ build/
 *.zip
 *.tar
 *.log
+# Vendored single-header dependency, fetched by setup.sh / make
+daemon/third_party/json.hpp
 __pycache__/
 *.pyc
 .pytest_cache/
