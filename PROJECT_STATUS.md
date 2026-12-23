@@ -88,6 +88,25 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
   "isn't responding" dialogs do not cover the app on slow software hosts.
   `scripts/beta-demo.sh` prints warnings when `/dev/kvm` or
   `/dev/dri/renderD128` is missing and reports the accel/GPU the daemon used.
+  Verified run on this host (software path): warnings shown, then
+  `online: boot 117.4s, 4 vCPU, 3072 MB, accel=tcg, gpu=vmware-svga (software 2D),
+  screen 800x600, input=scrcpy`, launch ok, host window title
+  `StackLinux - Beta [800x600, 0.4 fps]`.
+- Stability checks: `kill -9 <qemu pid>` -> API shows `state: offline`, error
+  `qemu process exited unexpectedly`, `boot_completed: false` within 6 s.
+  `POST /api/instances/beta/start` after that boots the same instance again
+  (old worker threads are joined first; failed boots kill their own QEMU);
+  verified: `state: online`, `boot_completed: true` after restart.
+- A `kill -9` during a running guest leaves `data.img` dirty. The next boot on
+  this TCG host took ~11 min: Android's system_server watchdog restarted
+  system_server twice while dex2oat was running. On KVM this should be much
+  shorter. The serial wait is now 600 s and the adb wait is 600 s.
+- Boot-failure paths (`failed boot`) now kill the QEMU process they started,
+  so a timed-out attempt leaves no orphan VM.
+- Source tarball for GitHub: `git archive --format=tar.gz --prefix=stacklinux/
+  -o sl-src.tgz HEAD` (33 tracked files, 49 KB, no binaries/images/logs).
+  Uploaded via tmpfiles.org because 0x0.st, transfer.sh and file.io refused
+  (see session-2 notes). Uploads on tmpfiles.org expire after about 60 min.
 - GPU selection in the daemon: renderer `auto` uses `virtio-vga-gl` when
   `/dev/dri/renderD128` exists, `virtio-vga` for `renderer=virtio`, and the
   software `vmware-svga` adapter otherwise.
