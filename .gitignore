@@ -17,3 +17,6 @@ daemon/third_party/json.hpp
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# source tarball for GitHub upload
+sl-src.tgz
