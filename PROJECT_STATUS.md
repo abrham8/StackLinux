@@ -79,9 +79,19 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
   later boots of the same `data.img` take ~2.3 min.
 - Frame rate is low here: `screencap` round trips take 3-12 s under TCG, so the
   host window updates a few frames per minute. Needs KVM + GPU for real gaming FPS.
-- QEMU exited once after ~8 min of uptime (guest kept running until then); the
-  cause is not yet identified. The daemon does not yet mark the instance as
-  stopped when the QEMU process disappears.
+- QEMU exited once after ~8 min of uptime (first session-2 run); the cause is
+  not yet identified. The daemon does not yet mark the instance as stopped when
+  the QEMU process disappears.
+- GitHub: the repository `abrham8/StackLinux` exists (created private, empty),
+  `origin` points to it, but `git push` failed because no git credentials exist
+  in this container: `fatal: could not read Username for 'https://github.com':
+  terminal prompts disabled`. The code is committed locally (branch
+  `freebuff/562a185e2e0162afdf6c4882`) and needs a credential helper or a token
+  to be pushed.
+- OpenCode (big-pickle) was asked why Android-x86 gralloc rejects virtio_gpu:
+  its answer says the DRM driver allowlist/dumb-buffer path does not accept
+  `virtio_gpu`, and recommends `virtio-vga-gl` + `GRALLOC=gbm` (needs a host GL
+  driver) or the `vmware-svga` fallback this daemon already uses.
 - ARM translation (libndk/libhoudini), the overlay editor, the launcher hub GUI,
   benchmarks and packaging are not done yet.
 
