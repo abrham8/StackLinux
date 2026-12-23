@@ -51,6 +51,17 @@ static json host_caps() {
   return j;
 }
 
+// True only for a live process (a zombie or missing /proc entry counts as dead).
+static bool proc_alive(pid_t pid) {
+  if (pid <= 0) return false;
+  std::string st = read_file("/proc/" + std::to_string((int)pid) + "/stat");
+  if (st.empty()) return false;
+  auto rp = st.rfind(')');
+  if (rp == std::string::npos || rp + 2 >= st.size()) return false;
+  char state = st[rp + 2];
+  return state != 'Z' && state != 'X' && state != 'x';
+}
+
 static int64_t proc_rss_kb(pid_t pid) {
   std::string s = read_file("/proc/" + std::to_string(pid) + "/status");
   auto p = s.find("VmRSS:");
@@ -313,11 +324,21 @@ static void boot_flow(Instance* I) {
   bool kvm = exists("/dev/kvm");
   bool render = exists("/dev/dri/renderD128");
   std::string accel = kvm ? "kvm" : "tcg";
+  // GPU selection: "auto" uses the host render node (virtio-vga-gl) when one exists,
+  // otherwise falls back to the software 2D vmware-svga adapter.
   std::string gpu = "-device vmware-svga";
-  if (I->renderer == "virgl" && render) gpu = "-device virtio-vga-gl";
-  else if (I->renderer == "virtio" && render) gpu = "-device virtio-vga";
+  std::string gpu_desc = "vmware-svga (software 2D)";
+  if (render && I->renderer != "software") {
+    if (I->renderer == "virtio") {
+      gpu = "-device virtio-vga";
+      gpu_desc = "virtio-vga (software 2D, render node present)";
+    } else {
+      gpu = "-device virtio-vga-gl";
+      gpu_desc = "virtio-vga-gl (host GPU via /dev/dri/renderD128)";
+    }
+  }
   I->accel_used = accel;
-  I->gpu_used = gpu.find("vmware") != std::string::npos ? "vmware-svga (software 2D)" : "virtio-vga";
+  I->gpu_used = gpu_desc;
   std::string kernel = g_home + "/system/kernel", initrd = g_home + "/system/initrd.img",
               sysdisk = g_home + "/system/sysdisk.img";
   std::string append = "root=/dev/ram0 androidboot.hardware=android_x86_64 SRC= DATA=vda SETUPWIZARD=0 "
@@ -363,10 +384,24 @@ static void boot_flow(Instance* I) {
   sc.path = rd + "/serial.sock";
   bool shell_ok = false;
   if (sc.open_conn(10000)) {
-    shell_ok = serial_wait(sc, "console:/ #", 240000, I->running);
+    shell_ok = serial_wait(sc, "console:/ #", 600000, I->running);
   }
   if (!I->running) return;
-  if (!shell_ok) { setstate("error", "guest serial console did not come up"); return; }
+  auto qemu_alive = [&]() { return proc_alive(I->qemu_pid); };
+  // Mark the boot failed and stop the VM so a failed attempt leaves nothing running.
+  auto fail = [&](const std::string& msg) {
+    setstate("error", msg);
+    if (qemu_alive()) {
+      kill(I->qemu_pid, SIGKILL);
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->qemu_pid = 0;
+    }
+    I->running = false;
+  };
+  if (!shell_ok) {
+    fail(qemu_alive() ? "guest serial console did not come up" : "qemu process exited during boot");
+    return;
+  }
   setstate("booting");
   // Configure the guest network path and adbd over TCP through the serial console.
   std::string net_sh =
@@ -393,7 +428,7 @@ static void boot_flow(Instance* I) {
     usleep(1500 * 1000);
   }
   if (!I->running) return;
-  if (!adb_ok) { setstate("error", "adb did not connect (guest network not responding)"); return; }
+  if (!adb_ok) { fail("adb did not connect (guest network not responding)"); return; }
   logmsg("[" + I->id + "] adb connected: " + I->serial_name());
   // Wait for boot completion.
   int64_t boot_end = now_ms() + 5400000;
@@ -407,11 +442,24 @@ static void boot_flow(Instance* I) {
       logmsg("[" + I->id + "] boot completed in " + std::to_string(I->boot_ms) + " ms");
       break;
     }
+    if (!qemu_alive()) { setstate("error", "qemu process exited during boot"); return; }
     if (I->adb.state() != "device") I->adb.connect(I->serial_name());
     sleep(3);
   }
   if (!I->running) return;
-  if (!I->boot_completed) { setstate("error", "boot did not complete in time"); return; }
+  if (!I->boot_completed) { fail("boot did not complete in time"); return; }
+  // Hide crash / "isn't responding" dialogs: on slow software-emulated hosts they
+  // block the app window and steal input focus from the running app.
+  {
+    bool hidden = false;
+    for (int i = 0; i < 6 && I->running; i++) {
+      I->adb.shell("settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0", 30000);
+      auto g = I->adb.shell("settings get global hide_error_dialogs", 20000);
+      if (trim(g.out) == "1") { hidden = true; break; }
+      sleep(2);
+    }
+    logmsg("[" + I->id + "] hide_error_dialogs " + (hidden ? "enabled" : "could not be confirmed"));
+  }
   // The guest may boot with a different panel size than requested (kernel vga= parameter).
   // Read the real panel size now that the framework is up; touch injection and
   // keymap coordinates are in device pixels.
@@ -444,10 +492,26 @@ static void boot_flow(Instance* I) {
            (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
   }
   I->tick_thr = std::thread(tick_flow, I);
-  // Watchdog: keep adb alive and (re)initialise the input channel.
+  // Watchdog: detect a dead QEMU process, keep adb alive and reinitialise input.
   while (I->running) {
     sleep(6);
     if (!I->running) break;
+    if (!proc_alive(I->qemu_pid)) {
+      logmsg("[" + I->id + "] qemu process " + std::to_string((int64_t)I->qemu_pid) +
+             " is gone; instance marked offline");
+      I->display_on = false;
+      I->running = false;
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->qemu_pid = 0;
+      I->boot_completed = false;
+      I->state = "offline";
+      I->last_error = "qemu process exited unexpectedly";
+      I->fps = 0;
+      I->avg_frame_ms = 0;
+      I->p95_frame_ms = 0;
+      if (!I->adb.serial.empty()) I->adb.disconnect(I->adb.serial);
+      break;
+    }
     if (I->adb.state() != "device") {
       logmsg("[" + I->id + "] adb transport lost, reconnecting");
       I->adb.connect(I->serial_name());
@@ -517,7 +581,7 @@ static void stop_instance(Instance* I) {
   if (I->boot_thr.joinable()) I->boot_thr.join();
   if (I->disp_thr.joinable()) I->disp_thr.join();
   if (I->tick_thr.joinable()) I->tick_thr.join();
-  if (I->qemu_pid > 0 && exists("/proc/" + std::to_string(I->qemu_pid))) {
+  if (proc_alive(I->qemu_pid)) {
     sleep(1);
     kill(I->qemu_pid, SIGKILL);
   }
@@ -531,6 +595,10 @@ static void stop_instance(Instance* I) {
 
 static bool start_instance(Instance* I) {
   if (I->running) return true;
+  // Reap threads from a previous run (offline/error state) before reusing them.
+  if (I->boot_thr.joinable()) I->boot_thr.join();
+  if (I->disp_thr.joinable()) I->disp_thr.join();
+  if (I->tick_thr.joinable()) I->tick_thr.join();
   if (!exists(g_home + "/system/sysdisk.img")) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "error";

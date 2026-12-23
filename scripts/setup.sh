@@ -11,6 +11,11 @@
 #   data/system/sysdisk.img            ext4 system disk (ramdisk.img + patched system.img)
 #   data/system/scrcpy-server.jar      scrcpy 1.25 server for the low-latency input channel
 #   data/home                          daemon home: instances, keymaps, screenshots (SL_HOME)
+#
+# Host requirements for real speed (the demo still runs without them, in software):
+#   /dev/kvm                  KVM CPU acceleration (kvm_intel / kvm_amd module loaded)
+#   /dev/dri/renderD128       GPU render node for virtio-vga-gl display
+#   an X11 display (DISPLAY)  otherwise the demo starts Xvfb and shows the window there
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

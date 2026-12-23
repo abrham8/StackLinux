@@ -80,8 +80,17 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
 - Frame rate is low here: `screencap` round trips take 3-12 s under TCG, so the
   host window updates a few frames per minute. Needs KVM + GPU for real gaming FPS.
 - QEMU exited once after ~8 min of uptime (first session-2 run); the cause is
-  not yet identified. The daemon does not yet mark the instance as stopped when
-  the QEMU process disappears.
+  not yet identified. The daemon now notices a dead QEMU process (zombie or
+  missing `/proc/<pid>`) and marks the instance `offline` with error
+  `qemu process exited unexpectedly`; the instance can be started again.
+- ANR / crash dialogs: after boot the daemon runs
+  `settings put global hide_error_dialogs 1` (confirmed: guest returns `1`) so
+  "isn't responding" dialogs do not cover the app on slow software hosts.
+  `scripts/beta-demo.sh` prints warnings when `/dev/kvm` or
+  `/dev/dri/renderD128` is missing and reports the accel/GPU the daemon used.
+- GPU selection in the daemon: renderer `auto` uses `virtio-vga-gl` when
+  `/dev/dri/renderD128` exists, `virtio-vga` for `renderer=virtio`, and the
+  software `vmware-svga` adapter otherwise.
 - GitHub: the repository `abrham8/StackLinux` exists (created private, empty),
   `origin` points to it, but `git push` failed because no git credentials exist
   in this container: `fatal: could not read Username for 'https://github.com':
