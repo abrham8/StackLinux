@@ -274,6 +274,9 @@ struct Recorder {
 
 static std::string qemu_bin() { return g_sys + "/usr/bin/qemu-system-x86_64"; }
 
+static void display_flow(Instance* I);
+static void tick_flow(Instance* I);
+
 static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run) {
   std::string acc;
   int64_t end = now_ms() + timeout_ms;
@@ -409,6 +412,38 @@ static void boot_flow(Instance* I) {
   }
   if (!I->running) return;
   if (!I->boot_completed) { setstate("error", "boot did not complete in time"); return; }
+  // The guest may boot with a different panel size than requested (kernel vga= parameter).
+  // Read the real panel size now that the framework is up; touch injection and
+  // keymap coordinates are in device pixels.
+  {
+    auto wr = I->adb.shell("wm size", 30000);
+    auto p = wr.out.find("Physical size: ");
+    if (p != std::string::npos) {
+      auto wh = split(trim(wr.out.substr(p + 15)), 'x');
+      if (wh.size() == 2) {
+        int w = atoi(wh[0].c_str()), h = atoi(wh[1].c_str());
+        if (w >= 320 && h >= 240 && w <= 4096 && h <= 4096) {
+          {
+            std::lock_guard<std::mutex> lk(I->mu);
+            I->width = w; I->height = h;
+          }
+          logmsg("[" + I->id + "] guest screen " + std::to_string(w) + "x" + std::to_string(h));
+        }
+      }
+    }
+    I->load_keymap();
+  }
+  // Start display capture, the input channel and the keymap ticker.
+  I->display_on = true;
+  I->disp_thr = std::thread(display_flow, I);
+  {
+    std::lock_guard<std::mutex> lk(I->input_mu);
+    I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
+                  rd + "/scrcpy.log");
+    logmsg("[" + I->id + "] input channel: " + I->input.mode +
+           (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
+  }
+  I->tick_thr = std::thread(tick_flow, I);
   // Watchdog: keep adb alive and (re)initialise the input channel.
   while (I->running) {
     sleep(6);
@@ -515,20 +550,7 @@ static bool start_instance(Instance* I) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "starting";
   }
-  I->boot_thr = std::thread([I]() {
-    boot_flow(I);
-    if (I->running && (I->state == "online" || I->state == "booting")) {
-      I->display_on = true;
-      I->disp_thr = std::thread(display_flow, I);
-      {
-        std::lock_guard<std::mutex> lk(I->input_mu);
-        I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
-                      I->run_dir() + "/scrcpy.log");
-        logmsg("[" + I->id + "] input channel: " + I->input.mode + (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
-      }
-      I->tick_thr = std::thread(tick_flow, I);
-    }
-  });
+  I->boot_thr = std::thread([I]() { boot_flow(I); });
   return true;
 }
 

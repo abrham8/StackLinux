@@ -69,7 +69,7 @@ class InputChannel {
     if (exists(scrcpy_jar)) {
       if (adb.push(scrcpy_jar, "/data/local/tmp/scrcpy-server.jar", 30000)) {
         sl::run({adb_bin(), "-s", adb.serial, "forward", "tcp:" + std::to_string(port_), "localabstract:scrcpy"}, 15000);
-        std::string cmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 log_level=info control=true video=false tunnel_forward=false";
+        std::string cmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 log_level=info control=true tunnel_forward=true";
         spawn_bg({adb_bin(), "-s", adb.serial, "shell", cmd}, log_path);
         int64_t end = now_ms() + 25000;
         while (now_ms() < end) {
@@ -82,11 +82,18 @@ class InputChannel {
             int one = 1;
             setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             sock_ = s;
-            // Consume the server's dummy byte / device meta (if any) without blocking long.
-            struct timeval tv{0, 250000};
+            // Consume the device meta (if any). A closed connection means the adb
+            // forward accepted us before the server was listening: retry.
+            struct timeval tv{0, 400000};
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             char buf[256];
-            recv(s, buf, sizeof(buf), 0);
+            ssize_t k = recv(s, buf, sizeof(buf), 0);
+            if (k == 0) {
+              ::close(s);
+              sock_ = -1;
+              usleep(300 * 1000);
+              continue;
+            }
             tv = {2, 0};
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             mode = "scrcpy";

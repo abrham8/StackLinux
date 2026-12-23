@@ -1,54 +1,92 @@
 # Project StackLinux — Status
 
-Last update: 2026-12-23 (session 1)
+Last update: 2026-12-23 (session 2)
 
 ## Goal
 Native Linux desktop Android gaming emulator and app player ("Project StackLinux"),
 replicating the core of BlueStacks: Android x86_64 VM backend, ARM translation,
 low-latency display, keymapping + overlay, and a launcher hub GUI.
 
-## Host audit (2026-12-23)
+## Where things stand (beta)
+
+The beta path works end to end on this cloud host:
+
+1. `stacklinuxd` starts QEMU (TCG when `/dev/kvm` is missing, KVM when present).
+2. Android-x86 9.0-r2 (x86_64, API 28) boots from the ext4 system disk
+   (`data/system/sysdisk.img`) and a writable `data.img` per instance.
+3. The daemon sets up `wifi_eth` + `adbd` over the serial console, connects ADB,
+   waits for `sys.boot_completed=1` and reads the real panel size (`wm size`).
+4. Display: `adb exec-out screencap` frames are cached in the daemon and served as
+   RGBA/PNG on `GET /api/instances/:id/frame`; `build/stacklinux-viewer` shows them
+   in a native X11 window (Xvfb when no desktop session exists).
+5. Input: the daemon starts scrcpy-server 1.25 (control channel only) and injects
+   touch/key/text over its control socket; `adb shell input` is the fallback.
+   Keymap profiles (`PUT /api/keymaps/:name`) map host keys to taps, swipes,
+   D-pad, mouse-look, skill-shots, macros and gamepad buttons.
+
+## Host audit (2026-12-23, now 4 vCPU / 8 GiB)
 
 | Item | Result |
 |---|---|
 | OS / kernel | Ubuntu 24.04.5 userland, kernel `4.19.0-gvisor` (gVisor sandbox) |
-| CPU | 2 vCPU, VT-x visible in flags, **no `/dev/kvm`** |
-| RAM | 4 GiB total, no swap |
-| GPU | **no `/dev/dri`**, no render nodes, no DRI devices |
-| Display | no `DISPLAY`, no `WAYLAND_DISPLAY`; no Xvfb/X11 libs preinstalled |
-| Input | no `/dev/uinput` |
-| Root | **no sudo / no apt install** (no_new_privs); user namespaces work (`unshare -Ur -m`) |
-| Network | outbound HTTPS/HTTP works (archive.ubuntu.com, dl.google.com, github, crates) |
-| Tools preinstalled | gcc/g++ 13, make, python3.12, pip, node, npm, git, dpkg-deb, debugfs, mkfs.ext4 |
-| Tools missing | qemu, adb, cargo/rustc, cmake, Xvfb, Qt, SDL, ffmpeg, scrcpy, 7z |
+| CPU / RAM | 4 vCPU, 8 GiB visible to the container; VT-x flag visible, **no `/dev/kvm`** |
+| GPU | **no `/dev/dri`**, no render nodes |
+| Input | no `/dev/uinput`, no `/dev/binder*`, no `/dev/ashmem` |
+| Root | no sudo / no apt; user namespaces work (`unshare -Ur -m`) |
+| Tools | QEMU 8.2.2, adb 37.0.3, Xvfb 21.1.11 (fetched into `.toolchain/`), g++ 13, python3 |
 
-Consequences for the design:
-- No KVM: the VM backend runs QEMU **TCG** (software CPU emulation) here and switches to
-  `-accel kvm -cpu host` automatically when `/dev/kvm` exists (bare metal).
-- No GPU: display pipeline runs the **software path** here; the DRM/virgl zero-copy path
-  is selected automatically when `/dev/dri/renderD128` exists.
-- No root/apt: all third-party tools are fetched and extracted into `.toolchain/` by
-  `scripts/bootstrap.sh` (userspace package fetch tool in `tools/bootstrap/fetch_debs.py`).
-- No `/dev/uinput`: input uses direct Android injection (scrcpy control protocol / QMP
-  input events); uinput device creation is used only when the node is writable.
+Why not a container backend (Waydroid / redroid) on this host: they need the
+`binder_linux` kernel driver (`/dev/binder*`, absent), LXC/privileged containers
+(no root) and a real DRM render node (`/dev/dri`, absent). QEMU + TCG with the
+`vmware-svga` 2D adapter is the backend that runs here. On bare metal the same
+daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
 
-## Phase progress
+## Files
 
-- [x] Phase 0: host audit, toolchain bootstrap (QEMU 8.2.2, adb 37.0.3, Xvfb, Qt6, ffmpeg) — see `logs/bootstrap-debs.log`
-- [ ] Phase 1: backend daemon + Android x86_64 boot + ARM translation + ADB  (in progress)
-- [ ] Phase 2: display pipeline + per-app windows
-- [ ] Phase 3: input layer + keymaps + overlay
-- [ ] Phase 4: launcher hub GUI
-- [ ] Phase 5: benchmarks, fixes, packaging
+| Path | Purpose |
+|---|---|
+| `daemon/` | C++17 daemon `stacklinuxd` with the HTTP JSON API (kept from session 1, extended) |
+| `viewer/stacklinux-viewer.cpp` | Native X11 app window: shows frames, forwards key/mouse to the API |
+| `scripts/setup.sh` | Rootless setup: QEMU/Xvfb/X11 debs, adb, scrcpy-server, Android-x86 ISO -> sysdisk |
+| `scripts/start-xvfb.sh` | Starts Xvfb in a user/mount namespace (maps xkbcomp, X11 data, /var/lib) |
+| `scripts/beta-demo.sh` | One command: daemon, boot instance `beta`, launch app, open window |
+| `scripts/experiments/` | Low-level QEMU boot scripts kept for debugging |
+| `tools/bootstrap/fetch_debs.py` | Userspace .deb fetcher (no root) |
+| `tools/sl-serial.py`, `tools/qmp.py` | Serial console / QMP helpers |
 
-## Current investigation notes (Phase 1)
+## Verified on this host (session 2)
 
-- AOSP emulator image `x86_64-30_r10.zip` (Android 11, API 30, userdebug) was downloaded
-  and boots the ranchu kernel under upstream QEMU + TCG (virtio-gpu, virtio-blk devices
-  and modules all come up).
-- First-stage init needs an fstab in the ramdisk; the image's vendor ramdisk archive
-  contains `/first_stage_ramdisk/fstab.ranchu`. With only the generic ramdisk archive,
-  init reaches "partition(s) not found" (no block devices). With both archives, init
-  reboots right after fstab parsing — root cause still being investigated.
-- Fallback paths being tried in parallel: Android-x86 9.0-r2 ISO live boot, and the
-  official Android emulator binary (QEMU fork) in software (TCG) mode.
+- `bash scripts/experiments/boot-ax86-sysdisk.sh /tmp/slrun 15557` -> serial log shows
+  `Detecting Android-x86... found at /dev/vdb` and the Android console shell.
+- `POST /api/instances/beta/start` with 4 vCPU / 3072 MB -> daemon log:
+  `adb connected`, `boot completed in 146357 ms`, `guest screen 800x600`,
+  `input channel: scrcpy`.
+- `adb -s 127.0.0.1:15558 wait-for-device` -> exit 0; `getprop sys.boot_completed` -> `1`;
+  `getprop ro.build.version.release` -> `9`; `wm size` -> `Physical size: 800x600`.
+- `POST /api/instances/beta/launch {"package":"com.android.settings"}` -> `ok:true`;
+  `mResumedActivity: com.android.settings/.Settings`; PNG frame shows the Settings UI.
+- `build/stacklinux-viewer` on Xvfb -> window `StackLinux - Beta` 1024x768 in `xwininfo -root -tree`.
+- Keymap `beta_test` (`K` -> tap) -> `PUT /api/keymaps/beta_test`, assign, then
+  `POST /api/instances/beta/input {"type":"key","key":"K","action":"down"}` returned
+  `mode":"scrcpy"`, `inject_us` 42634 (40 ms hold + ~2.6 ms write), action
+  `tap x=0.694 y=0.825`; guest UI afterwards showed Settings resumed.
+
+## Notes and limits on this host
+
+- First boot of a fresh `data.img` runs `dex2oat` for the bundled apps. Under TCG
+  this took ~25 min with 2 vCPU and hit Android's 60 s watchdog (system_server
+  killed, boot loop). With 4 vCPU / 3 GB it finished and `sys.boot_completed=1`;
+  later boots of the same `data.img` take ~2.3 min.
+- Frame rate is low here: `screencap` round trips take 3-12 s under TCG, so the
+  host window updates a few frames per minute. Needs KVM + GPU for real gaming FPS.
+- QEMU exited once after ~8 min of uptime (guest kept running until then); the
+  cause is not yet identified. The daemon does not yet mark the instance as
+  stopped when the QEMU process disappears.
+- ARM translation (libndk/libhoudini), the overlay editor, the launcher hub GUI,
+  benchmarks and packaging are not done yet.
+
+## Next steps
+
+1. Detect QEMU exit in the daemon watchdog and set state `error`/`stopped`.
+2. Try scrcpy video stream (`video=true`) for real display FPS on hosts with KVM.
+3. Phase 3 overlay editor, Phase 4 launcher hub, Phase 5 benchmarks + AppImage.

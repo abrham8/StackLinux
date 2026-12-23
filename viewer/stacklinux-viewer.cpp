@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
           }
           XFlush(dpy);
           frames++;
-          if (frames - last_fps_frames >= 10) {
+          if (frames == 1 || frames - last_fps_frames >= 5) {
             double secs = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_t0).count() / 1000.0;
             if (secs > 0) {
               char t[160];
