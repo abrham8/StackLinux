@@ -17,6 +17,7 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
   mouse and touch input go through a scrcpy server control channel.
 - Key mapping works: host keys map to taps, swipes, D-pad, mouse-look
   aiming, skillshots, macros and gamepad buttons.
+- Click **Keymap** (or press F2) in the running viewer to add, move, resize and bind controls; profiles are saved per package in `~/.config/stacklinux/keymaps/`.
 - The daemon watches the QEMU process. If QEMU dies, the instance is marked
   offline and can be started again.
 
@@ -142,7 +143,8 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
   usable for games yet.
 - ARM-only Android apps do not run yet. There is no ARM translation
   (libndk/libhoudini) yet, so only x86_64 apps work.
-- There is no launcher GUI yet. You start apps through the demo script or
-  the HTTP API, and the keymap overlay editor is not done yet.
+- There is no separate launcher GUI yet. You start apps through the demo
+  script or HTTP API; use the **Keymap** button in the running viewer to edit
+  package-specific controls.
 - First boot is slow even with KVM (Android compiles bundled apps), and
   killing QEMU by hand makes the next boot slower still.

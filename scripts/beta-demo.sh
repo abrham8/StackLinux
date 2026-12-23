@@ -115,6 +115,7 @@ else
 fi
 echo "[beta] opening host window on $DISPLAY ..."
 DISPLAY="$DISPLAY" nohup "$ROOT/build/stacklinux-viewer" --instance beta --host 127.0.0.1 --port "$PORT" \
+  --package "$PKG" \
   --title "StackLinux - Beta" > "$ROOT/logs/viewer.log" 2>&1 &
 echo "[beta] viewer pid $!"
 sleep 2
