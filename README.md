@@ -88,6 +88,7 @@ For usable speed:
 - A GPU render node at `/dev/dri/renderD128` (for example from Mesa) for the
   `virtio-vga-gl` display. Without it, the guest uses the software 2D
   adapter (`vmware-svga`).
+- On QEMU builds without `virtio-vga-gl`, StackLinux uses the software renderer automatically.
 
 Setup needs no root and puts everything in `.toolchain/` and `data/`.
 

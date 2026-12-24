@@ -158,6 +158,7 @@ struct Instance {
   std::string name;
   std::string state;
   std::string backend = "qemu";
+  std::string renderer;
   int width = 0;
   int height = 0;
   int cpus = 0;
@@ -447,6 +448,7 @@ bool refresh_instances(bool force_apps = false) {
       updated.push_back({id, json_string(item.get("name"), id),
                          json_string(item.get("state"), "unknown"),
                          json_string(item.get("backend"), "qemu"),
+                         json_string(item.get("renderer")),
                          json_integer(item.get("width")), json_integer(item.get("height")),
                          json_integer(item.get("cpus")), json_integer(item.get("mem_mb"))});
     }
@@ -1144,8 +1146,14 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
   button(display, window, gc, foreground, raised, hover, accent_hover, rail_x + 16,
          card_y[3] + 92, 92, "Open Macros");
 
-  XSetForeground(display, gc, muted.value);
-  text(display, window, gc, main_x, height - bottom - 10, g_status, 110, 11, false);
+  XSetForeground(display, gc, g_status.find("not supported") != std::string::npos ? accent.value : muted.value);
+  std::string status_line = g_status;
+  if (g_selected >= 0 && g_selected < static_cast<int>(g_instances.size())) {
+    const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
+    if (instance.backend == "qemu" && !instance.renderer.empty())
+      status_line = "Renderer: " + instance.renderer + " | " + status_line;
+  }
+  text(display, window, gc, main_x, height - bottom - 10, status_line, 110, 11, false);
   rounded_rect(display, window, gc, surface, 10, height - 88, width - 20, 64, 14);
   rounded_border(display, window, gc, line, 10, height - 88, width - 20, 64, 14);
   XSetForeground(display, gc, line.value);
