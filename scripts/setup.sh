@@ -31,10 +31,35 @@ say() { printf '\n== %s\n' "$*"; }
 # ---------------------------------------------------------------- 1. packages
 say "1/5 userspace packages (QEMU, Xvfb, X11, xkb, 7z, squashfs)"
 if [ ! -x "$SYS/usr/bin/qemu-system-x86_64" ] || [ ! -x "$SYS/usr/bin/Xvfb" ] || [ ! -x "$SYS/usr/bin/xkbcomp" ]; then
-  for pkg in qemu-system-x86 qemu-system-common xvfb libx11-6 libxext6 libx11-dev libxext-dev \
-             xkb-data x11-xkb-utils x11-utils p7zip-full squashfs-tools; do
-    python3 tools/bootstrap/fetch_debs.py --prefix "$SYS" $pkg >> logs/bootstrap-debs.log 2>&1 || true
-  done
+  packages=(qemu-system-x86 qemu-system-common xvfb libx11-6 libxext6 libx11-dev libxext-dev
+            xkb-data x11-xkb-utils x11-utils p7zip-full squashfs-tools)
+  set +e
+  python3 tools/bootstrap/fetch_debs.py --prefix "$SYS" "${packages[@]}" 2>&1 | tee logs/bootstrap-debs.log
+  fetch_status=${PIPESTATUS[0]}
+  set -e
+  resolved=$(sed -n 's/.*resolved \([0-9][0-9]*\) packages to extract;.*/\1/p' logs/bootstrap-debs.log | tail -n 1)
+  fetched=$(sed -n 's/.*summary: resolved=[0-9][0-9]* fetched=\([0-9][0-9]*\) files.*/\1/p' logs/bootstrap-debs.log | tail -n 1)
+  printf 'Package bootstrap: resolved %s packages; fetched %s files.\n' "${resolved:-0}" "${fetched:-0}"
+  if [ "$fetch_status" -ne 0 ]; then
+    echo "Package bootstrap failed (exit $fetch_status); checking for a usable system QEMU."
+  fi
+fi
+
+toolchain_qemu="$SYS/usr/bin/qemu-system-x86_64"
+if [ -x "$toolchain_qemu" ] &&
+  LD_LIBRARY_PATH="$SYS/usr/lib/x86_64-linux-gnu:$SYS/lib/x86_64-linux-gnu:$SYS/usr/lib:${LD_LIBRARY_PATH:-}" \
+    "$toolchain_qemu" --version >/dev/null 2>&1; then
+  printf 'Using toolchain QEMU: %s\n' "$toolchain_qemu"
+else
+  system_qemu="$(command -v qemu-system-x86_64 || true)"
+  if [ -n "$system_qemu" ] && "$system_qemu" --version >/dev/null 2>&1; then
+    mkdir -p "$SYS/usr/bin"
+    ln -sfn "$(readlink -f "$system_qemu")" "$SYS/usr/bin/qemu-system-x86_64"
+    printf 'Using system QEMU from PATH: %s\n' "$system_qemu"
+  else
+    printf '%s\n' 'No usable qemu-system-x86_64 found.' 'sudo apt install -y qemu-system-x86' >&2
+    exit 1
+  fi
 fi
 # QEMU looks for firmware in its data dir; seabios + ipxe ROMs live in separate package paths.
 cp -n "$SYS"/usr/share/seabios/*.bin "$SYS/usr/share/qemu/" 2>/dev/null || true
@@ -74,10 +99,9 @@ fi
 if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/initrd.img ] || [ ! -f data/system/sysdisk.img ]; }; then
   say "3/5 Android-x86 9.0-r2 image"
   ISO=data/downloads/android-x86_64-9.0-r2.iso
-  if [ ! -s "$ISO" ]; then
-    curl -fSL -o "$ISO" \
-      "https://downloads.sourceforge.net/project/android-x86/Release%209.0/android-x86_64-9.0-r2.iso"
-  fi
+  bash scripts/download-resumable.sh \
+    "https://downloads.sourceforge.net/project/android-x86/Release%209.0/android-x86_64-9.0-r2.iso" \
+    "$ISO" 965738496 f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e
   SEVENZ="$(command -v 7z || command -v 7za || true)"
   if [ -z "$SEVENZ" ]; then
     for f in "$SYS"/usr/lib/7zip/7z "$SYS"/usr/bin/7z "$SYS"/usr/bin/7za; do
@@ -104,7 +128,7 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
     mkfs.ext4 -q -F -L stacklinux-sys data/system/sysdisk.img
     debugfs -w -R "write data/iso-build/ramdisk.img ramdisk.img" data/system/sysdisk.img >/dev/null 2>&1
     debugfs -w -R "write data/iso-build/system.img system.img" data/system/sysdisk.img >/dev/null 2>&1
-    rm -rf data/iso-build data/downloads
+    rm -rf data/iso-build
   fi
 else
   say "3/5 Android image already present (skipped)"
