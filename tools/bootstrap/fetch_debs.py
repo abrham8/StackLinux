@@ -211,7 +211,7 @@ def main():
     debdir = os.path.join(cache_dir(), "debs")
     os.makedirs(debdir, exist_ok=True)
     dl_log = open(os.path.join(prefix, "fetch.log"), "a")
-    ok = fail = 0
+    fetched = ok = fail = 0
     for name in selected:
         st = pkgs[name]
         fn = st["Filename"]
@@ -230,12 +230,13 @@ def main():
             dl_log.write(f"FAILED download {name}: {last}\n")
             log("FAILED download", name, last)
             continue
+        fetched += 1
         if extract(dest, prefix, dl_log):
             ok += 1
         else:
             fail += 1
     dl_log.close()
-    log(f"done: {ok} extracted, {fail} failed -> {prefix}")
+    log(f"summary: resolved={len(selected)} fetched={fetched} files extracted={ok} failed={fail} -> {prefix}")
     return 1 if fail else 0
 
 
