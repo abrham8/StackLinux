@@ -66,42 +66,61 @@ class InputChannel {
     adb = a; w = width; h = height; port_ = local_port;
     close_sock();
     mode = "none";
+    {
+      std::lock_guard<std::mutex> rlk(read_mu_);
+      prebuf_.clear();
+    }
     if (exists(scrcpy_jar)) {
       if (adb.push(scrcpy_jar, "/data/local/tmp/scrcpy-server.jar", 30000)) {
         sl::run({adb_bin(), "-s", adb.serial, "forward", "tcp:" + std::to_string(port_), "localabstract:scrcpy"}, 15000);
         std::string cmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 log_level=info control=true tunnel_forward=true";
         spawn_bg({adb_bin(), "-s", adb.serial, "shell", cmd}, log_path);
         int64_t end = now_ms() + 25000;
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons((uint16_t)port_);
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         while (now_ms() < end) {
-          int s = socket(AF_INET, SOCK_STREAM, 0);
-          sockaddr_in sa{};
-          sa.sin_family = AF_INET;
-          sa.sin_port = htons((uint16_t)port_);
-          sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-          if (connect(s, (sockaddr*)&sa, sizeof(sa)) == 0) {
-            int one = 1;
-            setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-            sock_ = s;
-            // Consume the device meta (if any). A closed connection means the adb
-            // forward accepted us before the server was listening: retry.
-            struct timeval tv{0, 400000};
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            char buf[256];
-            ssize_t k = recv(s, buf, sizeof(buf), 0);
-            if (k == 0) {
-              ::close(s);
-              sock_ = -1;
-              usleep(300 * 1000);
-              continue;
-            }
-            tv = {2, 0};
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            mode = "scrcpy";
-            last_error.clear();
-            return;
+          // scrcpy with control enabled uses two connections: the first is the
+          // video socket (starts with one dummy byte), the second is control.
+          int sv = socket(AF_INET, SOCK_STREAM, 0);
+          if (connect(sv, (sockaddr*)&sa, sizeof(sa)) != 0) {
+            ::close(sv);
+            usleep(300 * 1000);
+            continue;
           }
-          ::close(s);
-          usleep(300 * 1000);
+          int one = 1;
+          setsockopt(sv, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+          struct timeval tv{0, 400000};
+          setsockopt(sv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+          char buf[256];
+          ssize_t k = recv(sv, buf, sizeof(buf), 0);
+          if (k <= 0) {
+            ::close(sv);
+            usleep(300 * 1000);
+            continue;
+          }
+          int sc = socket(AF_INET, SOCK_STREAM, 0);
+          if (connect(sc, (sockaddr*)&sa, sizeof(sa)) != 0) {
+            ::close(sc);
+            ::close(sv);
+            usleep(300 * 1000);
+            continue;
+          }
+          setsockopt(sc, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+          tv = {0, 500000};
+          setsockopt(sc, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+          tv = {2, 0};
+          setsockopt(sv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+          {
+            std::lock_guard<std::mutex> rlk(read_mu_);
+            prebuf_.assign(buf, (size_t)k);
+          }
+          video_sock_ = sv;
+          sock_ = sc;
+          mode = "scrcpy";
+          last_error.clear();
+          return;
         }
         last_error = "scrcpy server did not open its control socket";
       } else {
@@ -127,6 +146,23 @@ class InputChannel {
     return now_us() - t0;
   }
 
+  // Read bytes from the scrcpy video stream on the same persistent connection.
+  // The input channel only writes control messages; the server sends video
+  // frames on the reverse direction. Returns >0 bytes, 0 on EOF, -1 on timeout.
+  ssize_t read_video(char* buf, size_t n) {
+    {
+      std::lock_guard<std::mutex> lk(read_mu_);
+      if (!prebuf_.empty()) {
+        size_t k = std::min(n, prebuf_.size());
+        memcpy(buf, prebuf_.data(), k);
+        prebuf_.erase(0, k);
+        return (ssize_t)k;
+      }
+    }
+    if (video_sock_ < 0) return 0;
+    return recv(video_sock_, buf, n, 0);
+  }
+
   // Direct touch helpers (used by API "tap" and by tests).
   void touch(int action, int pointer, int px, int py, int pressure = 0xFFFF) {
     std::lock_guard<std::mutex> lk(mu_);
@@ -138,20 +174,25 @@ class InputChannel {
 
  private:
   std::mutex mu_;
-  int sock_ = -1;
+  std::mutex read_mu_;
+  std::string prebuf_;
+  int sock_ = -1;         // control connection
+  int video_sock_ = -1;   // video connection
   int port_ = 27183;
   std::map<std::string, int> pointer_ids_ = {{"0", 0}, {"aim", 1}, {"cast", 2}, {"dpad", 3}, {"Mouse1", 4}};
 
   void close_sock() {
     if (sock_ >= 0) { ::close(sock_); sock_ = -1; }
+    if (video_sock_ >= 0) { ::close(video_sock_); video_sock_ = -1; }
   }
   int pointer_for(const std::string& cursor) {
     auto it = pointer_ids_.find(cursor);
     return it == pointer_ids_.end() ? 0 : it->second;
   }
-  static void put_u16(std::string& s, uint16_t v) { s.push_back(char(v & 0xFF)); s.push_back(char(v >> 8)); }
-  static void put_u32(std::string& s, uint32_t v) { put_u16(s, v & 0xFFFF); put_u16(s, (v >> 16) & 0xFFFF); }
-  static void put_u64(std::string& s, uint64_t v) { put_u32(s, v & 0xFFFFFFFFu); put_u32(s, (v >> 32) & 0xFFFFFFFFu); }
+  // scrcpy control messages use network byte order (big-endian).
+  static void put_u16(std::string& s, uint16_t v) { s.push_back(char(v >> 8)); s.push_back(char(v & 0xFF)); }
+  static void put_u32(std::string& s, uint32_t v) { put_u16(s, (v >> 16) & 0xFFFF); put_u16(s, v & 0xFFFF); }
+  static void put_u64(std::string& s, uint64_t v) { put_u32(s, (v >> 32) & 0xFFFFFFFFu); put_u32(s, v & 0xFFFFFFFFu); }
   static void put_f32(std::string& s, float f) { uint32_t v; memcpy(&v, &f, 4); put_u32(s, v); }
 
   bool write_all(const std::string& d) {
@@ -167,14 +208,15 @@ class InputChannel {
     std::string m;
     m.push_back(char(2));       // TYPE_INJECT_TOUCH_EVENT
     m.push_back(char(action));  // 0 down, 1 up, 2 move
-    put_u64(m, (uint64_t)pointer);
+    // -2 tells scrcpy to inject a generic finger (touchscreen) event.
+    // Other values are treated as mouse events, which need a mouse button.
+    put_u64(m, (uint64_t)(int64_t)-2);
     put_u32(m, (uint32_t)px);
     put_u32(m, (uint32_t)py);
     put_u16(m, (uint16_t)w);
     put_u16(m, (uint16_t)h);
     put_u16(m, (uint16_t)(action == 1 ? 0 : pressure));
-    put_u32(m, 0);  // actionButton
-    put_u32(m, 0);  // buttons
+    put_u32(m, 0);  // buttons (scrcpy 1.25 touch message is 28 bytes, no actionButton)
     return write_all(m);
   }
   bool sc_keycode(int action, int keycode, int meta = 0) {
