@@ -191,9 +191,12 @@ docker run -d --name redroid --privileged \
 - Software rendering is slow: without KVM and a GPU, the display updates at
   about half a frame per second, and boot can take minutes. This is not
   usable for games yet.
+<<<<<<< copilot/add-container-backend-detection
 - Waydroid app start/stop and app launch are implemented but have not been
   exercised on a real Linux desktop with a Waydroid installation. QEMU remains
   the tested path in the current development environment.
+=======
+>>>>>>> main
 - ARM-only Android apps require the optional translation installation below;
   ARM app compatibility is not yet verified.
 - There is no launcher GUI yet. You start apps through the demo script or
