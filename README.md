@@ -76,6 +76,8 @@ To launch a different app instead:
 bash scripts/beta-demo.sh <package-name>
 ```
 
+The `--port` flag wins over `SL_PORT`.
+
 Environment variables: `SL_PORT` (default `19400`), `SL_DISPLAY` (default
 `:99`), `SL_CPUS`, `SL_MEM` (MB), `SL_RENDERER` (`auto`, `virgl`, `virtio`,
 `software`). Without `/dev/kvm` or a GPU node the script warns and still
