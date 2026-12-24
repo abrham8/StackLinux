@@ -166,7 +166,18 @@ fi
 say "5/5 Xvfb helper files"
 mkdir -p data/xbin data/xkbtmp/xkb
 cp -f "$(command -v dash || echo /bin/sh)" data/xbin/sh
-cp -f "$SYS/usr/bin/xkbcomp" data/xbin/xkbcomp
+XKBCOMP=""
+if [ -x "$SYS/usr/bin/xkbcomp" ]; then
+  XKBCOMP="$SYS/usr/bin/xkbcomp"
+elif command -v xkbcomp >/dev/null 2>&1; then
+  XKBCOMP="$(command -v xkbcomp)"
+fi
+if [ -n "$XKBCOMP" ]; then
+  cp -fL "$XKBCOMP" data/xbin/xkbcomp
+else
+  echo "WARNING: xkbcomp not found in the toolchain or on the host; Xvfb keymaps may be limited."
+  echo "Fix: sudo apt install x11-xkb-utils, then run setup again."
+fi
 
 echo
 echo "Setup complete."

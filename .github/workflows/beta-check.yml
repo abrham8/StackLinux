@@ -16,7 +16,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config curl python3 \
             libx11-dev libxt-dev libxext-dev libxft-dev libfontconfig1-dev libfreetype-dev \
-            ffmpeg xvfb xdotool
+            ffmpeg xvfb xdotool x11-xkb-utils
 
       - name: Host check (report only)
         run: bash scripts/check-host.sh || true
