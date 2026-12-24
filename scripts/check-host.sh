@@ -117,6 +117,12 @@ for t in 7z mksquashfs python3; do
   line WARN "$t missing (needed by scripts/setup.sh for the Android image)"
   note "Fix: install p7zip-full, squashfs-tools and python3."
 done
+if have curl; then
+  line OK "curl present (needed to download setup files and call the daemon API)"
+else
+  line FAIL "curl missing, setup and scripts/add-app.sh cannot download or call the API"
+  note "Fix: sudo apt install curl."
+fi
 
 # ---------------------------------------------------------------- disk
 avail_kb=$(df -Pk "${SL_ROOT:-.}" 2>/dev/null | awk 'NR==2 {print $4}')

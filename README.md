@@ -7,6 +7,26 @@ it in a window on your Linux desktop.
 This project is in beta. The basic demo works (boot Android, open one app,
 use keyboard and mouse), but it is not ready for regular gaming use yet.
 
+## Quick start
+
+Install StackLinux and start the demo:
+
+```sh
+bash scripts/install.sh
+bash scripts/beta-demo.sh
+```
+
+Add and launch an APK in the default `beta` instance:
+
+```sh
+bash scripts/add-app.sh /path/to/game.apk
+```
+
+Choose another instance or supply its package name explicitly with
+`--instance <id>` and `--package <name>`. Use
+`bash scripts/install.sh --skip-image` to prepare the tools without
+downloading the Android image.
+
 ## What works now
 
 - Android 9 (Android-x86 9.0-r2, x86_64, API 28) boots in QEMU.
