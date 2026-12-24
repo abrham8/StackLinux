@@ -72,6 +72,14 @@ class InputChannel {
     }
     const std::string jar_path = "/data/local/tmp/scrcpy-server.jar";
     if (exists(scrcpy_jar)) {
+      // A software-emulated guest can drop the adb link while it finishes
+      // booting ("device offline"), so make the link healthy again first.
+      std::string online_error;
+      if (!ensure_online(90000, &online_error)) {
+        last_error = "scrcpy input needs the device online (" + online_error + ")";
+        mode = "adb";
+        return;
+      }
       // A software-emulated guest can be slow to take the push right after boot,
       // so allow a long timeout and one retry after creating the target directory.
       std::string push_error;
@@ -202,6 +210,27 @@ class InputChannel {
   }
 
  private:
+  // Wait until "adb get-state" reports "device", reconnecting the tcp link when
+  // the guest went offline. A tcg boot often leaves the link in that state.
+  bool ensure_online(int timeout_ms, std::string* error) {
+    const int64_t end = now_ms() + timeout_ms;
+    int tries = 0;
+    while (true) {
+      const std::string st = adb.state();
+      if (st == "device") return true;
+      if (now_ms() >= end) {
+        if (error) *error = "device state is '" + (st.empty() ? std::string("unknown") : st) + "'";
+        return false;
+      }
+      if (tries % 3 == 0 && !adb.serial.empty()) {
+        adb.disconnect(adb.serial);
+        adb.connect(adb.serial);
+      }
+      ++tries;
+      usleep(2000 * 1000);
+    }
+  }
+
   std::mutex mu_;
   std::mutex read_mu_;
   std::string prebuf_;
