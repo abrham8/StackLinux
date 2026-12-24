@@ -211,24 +211,13 @@ docker run -d --name redroid --privileged \
 - Software rendering is slow: without KVM and a GPU, the display updates at
   about half a frame per second, and boot can take minutes. This is not
   usable for games yet.
-<<<<<<< copilot/create-key-map-editor
-- ARM-only Android apps do not run yet. There is no ARM translation
-  (libndk/libhoudini) yet, so only x86_64 apps work.
-- There is no separate launcher GUI yet. You start apps through the demo
-  script or HTTP API; use the **Keymap** button in the running viewer to edit
-  package-specific controls.
-=======
-<<<<<<< copilot/add-container-backend-detection
 - Waydroid app start/stop and app launch are implemented but have not been
   exercised on a real Linux desktop with a Waydroid installation. QEMU remains
   the tested path in the current development environment.
-=======
->>>>>>> main
 - ARM-only Android apps require the optional translation installation below;
   ARM app compatibility is not yet verified.
-- There is no launcher GUI yet. You start apps through the demo script or
-  the HTTP API, and the keymap overlay editor is not done yet.
->>>>>>> main
+- The launcher hub (`build/stacklinux-launcher`) needs a display, and per-app
+  windows need Waydroid; QEMU keeps one shared viewer window.
 - First boot is slow even with KVM (Android compiles bundled apps), and
   killing QEMU by hand makes the next boot slower still.
 
@@ -278,3 +267,18 @@ section of `/var/lib/waydroid/waydroid.cfg` as well as its generated
 overlay destination applies only when Waydroid overlays are enabled.
 This optional fix and running an actual ARM-only app/game have not been tested
 in StackLinux.
+
+## Pack a beta copy
+
+`scripts/package-beta.sh` builds the daemon, the viewer and the launcher, then
+packs them into one tarball with the scripts and a short `RUN-ME.md`:
+
+```sh
+bash scripts/package-beta.sh              # build, then pack dist/stacklinux-beta-<date>.tar.gz
+bash scripts/package-beta.sh --no-build   # pack the binaries that are already built
+bash scripts/package-beta.sh --keep       # keep the staging folder for inspection
+```
+
+Send that tarball to a test machine, unpack it and follow `RUN-ME.md` (check the
+host, start the daemon, open the launcher). It needs the same runtime pieces as
+a normal install: an X11 display, `bash` and the Android image under `data/`.
