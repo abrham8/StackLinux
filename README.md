@@ -160,6 +160,13 @@ DISPLAY=:0 build/stacklinux-viewer --instance beta
 
 Stop an instance: `curl -s -X POST http://127.0.0.1:19400/api/instances/beta/stop`
 
+## Own window
+
+Own-window mode works with both QEMU and Waydroid. Enable it in the launcher,
+select an installed app, then use **Own window** to open a separate resizable
+desktop window. QEMU windows show the instance screen and remember their size
+and position per package in `~/.config/stacklinux/config.json`.
+
 ## Daemon HTTP API
 
 The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
@@ -179,6 +186,7 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 | `POST /api/instances/:id/screenshot` | Save a PNG screenshot on the host |
 | `GET /api/instances/:id/apps` / `packages` | Installed apps/packages in the guest |
 | `POST /api/instances/:id/launch` | Launch an app, body `{"package":"..."}` |
+| `POST /api/instances/:id/own-window` | Open a QEMU app viewer, body `{"package":"...","label":"..."}` |
 | `GET /api/instances/:id/window` | Focused app window and freeform state |
 | `POST /api/instances/:id/freeform` | Enable freeform windows in the guest |
 | `POST /api/instances/:id/input` | Inject touch/key/text input |

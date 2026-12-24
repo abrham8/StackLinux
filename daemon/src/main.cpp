@@ -1,6 +1,7 @@
 // StackLinux daemon (stacklinuxd): Android x86_64 instance manager + HTTP JSON API.
 #include <arpa/inet.h>
 #include <cerrno>
+#include <cctype>
 #include <cstdlib>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -29,6 +30,71 @@ static std::string g_home;   // data home (SL_HOME)
 static std::string g_sys;    // toolchain sys root (SL_SYS)
 static int g_daemon_port = 19400;
 static int64_t g_started_ms = wall_ms();
+
+static bool start_own_window_viewer(const std::string& instance, const std::string& package,
+                                   const std::string& title, int port, std::string& error) {
+  const std::string executable = g_root + "/build/stacklinux-viewer";
+  if (access(executable.c_str(), X_OK) != 0) {
+    error = "viewer executable not found";
+    return false;
+  }
+  std::string port_text = std::to_string(port);
+  std::vector<std::string> arguments = {
+      executable, "--instance", instance, "--package", package, "--own-window",
+      "--title", title, "--host", "127.0.0.1", "--port", port_text};
+  std::vector<char*> argv;
+  for (auto& argument : arguments) argv.push_back(argument.data());
+  argv.push_back(nullptr);
+  int status_pipe[2];
+  if (pipe(status_pipe) != 0) {
+    error = "could not create viewer process";
+    return false;
+  }
+  if (fcntl(status_pipe[1], F_SETFD, FD_CLOEXEC) != 0) {
+    close(status_pipe[0]);
+    close(status_pipe[1]);
+    error = "could not prepare viewer process";
+    return false;
+  }
+  pid_t child = fork();
+  if (child < 0) {
+    close(status_pipe[0]);
+    close(status_pipe[1]);
+    error = "could not start viewer process";
+    return false;
+  }
+  if (child == 0) {
+    close(status_pipe[0]);
+    pid_t viewer = fork();
+    if (viewer < 0) {
+      int failure = errno;
+      const ssize_t written = write(status_pipe[1], &failure, sizeof(failure));
+      (void)written;
+      _exit(127);
+    }
+    if (viewer > 0) _exit(0);
+    setsid();
+    execv(executable.c_str(), argv.data());
+    int failure = errno;
+    const ssize_t written = write(status_pipe[1], &failure, sizeof(failure));
+    (void)written;
+    _exit(127);
+  }
+
+  close(status_pipe[1]);
+  while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+  int failure = 0;
+  ssize_t received;
+  do {
+    received = read(status_pipe[0], &failure, sizeof(failure));
+  } while (received < 0 && errno == EINTR);
+  close(status_pipe[0]);
+  if (received == 0) return true;
+  error = received == static_cast<ssize_t>(sizeof(failure))
+              ? "could not execute viewer: " + std::string(strerror(failure))
+              : "could not start viewer process";
+  return false;
+}
 
 static std::mutex g_log_mu;
 static void logmsg(const std::string& s) {
@@ -1700,6 +1766,29 @@ int main(int argc, char** argv) {
     std::string o = trim(r.out + " " + r.err);
     bool ok = o.find("Events injected: 1") != std::string::npos;
     return from_json(json{{"ok", ok}, {"package", pkg}, {"output", o}});
+  });
+
+  srv.route("POST", "/api/instances/:id/own-window", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    if (I->backend != "qemu") return from_json(err_json("own-window viewer is only used with QEMU", 400));
+    json body;
+    try { body = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    const std::string package = body.value("package", "");
+    const bool package_valid = !package.empty() &&
+        std::all_of(package.begin(), package.end(), [](unsigned char c) {
+          return std::isalnum(c) || c == '.' || c == '_' || c == '-';
+        });
+    if (!package_valid) return from_json(err_json("valid package required"));
+    std::string title = body.contains("label") && body["label"].is_string()
+                            ? body["label"].get<std::string>()
+                            : package;
+    if (title.empty()) title = package;
+    std::string error;
+    if (!start_own_window_viewer(I->id, package, title + " - StackLinux", port, error))
+      return HttpResp::json(json{{"ok", false}, {"started", false}, {"error", error}}.dump(), 500);
+    return from_json(json{{"ok", true}, {"started", true}, {"package", package}});
   });
 
   srv.route("GET", "/api/instances/:id/window", [&](const HttpReq& req) {
