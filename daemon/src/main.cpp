@@ -34,6 +34,29 @@ static std::string sh_quote(const std::string& s) {
   return o + "'";
 }
 
+static bool executable_in_path(const std::string& name) {
+  const char* path = getenv("PATH");
+  if (!path || !*path) return false;
+  for (const auto& dir : split(path, ':')) {
+    std::string candidate = (dir.empty() ? "." : dir) + "/" + name;
+    if (access(candidate.c_str(), X_OK) == 0) return true;
+  }
+  return false;
+}
+
+static std::string probe_android_backend() {
+  bool desktop = (getenv("DISPLAY") && *getenv("DISPLAY")) ||
+                 (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY"));
+  bool gpu = false;
+  for (const auto& node : list_dir("/dev/dri"))
+    if (starts_with(node, "renderD")) gpu = true;
+  bool binder = exists("/sys/module/binder_linux") || exists("/dev/binder") ||
+                exists("/dev/binderfs") || exists("/dev/binderfs/binder");
+  bool lxc = executable_in_path("lxc-start");
+  if (desktop && gpu && binder && lxc && executable_in_path("waydroid")) return "waydroid";
+  return "qemu";
+}
+
 // ---------------------------------------------------------------- host caps
 static json host_caps() {
   json j;
@@ -46,6 +69,7 @@ static json host_caps() {
   struct sysinfo si{};
   if (sysinfo(&si) == 0) j["mem_total_mb"] = (int64_t)si.totalram * si.mem_unit / (1024 * 1024);
   j["sys"] = g_sys;
+  j["android_backend"] = probe_android_backend();
   auto r = run({g_sys + "/usr/bin/qemu-system-x86_64", "--version"}, 5000);
   j["qemu"] = trim(split(r.out, '\n').empty() ? "" : split(r.out, '\n')[0]);
   return j;
@@ -201,7 +225,7 @@ static void seed_default_keymaps() {
 // ---------------------------------------------------------------- Instance
 struct Instance {
   // config (persisted)
-  std::string id, name;
+  std::string id, name, backend = "qemu";
   int cpus = 2, mem_mb = 2048, width = 1024, height = 768, dpi = 160;
   std::string renderer = "auto";  // auto | software | virgl
   int adb_port = 15557;
@@ -249,6 +273,7 @@ struct Instance {
   json summary() {
     std::lock_guard<std::mutex> lk(mu);
     json j{{"id", id}, {"name", name}, {"state", state}, {"error", last_error},
+           {"backend", backend},
            {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width}, {"height", height}, {"dpi", dpi},
            {"renderer", renderer}, {"gpu", gpu_used}, {"accel", accel_used}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
@@ -259,7 +284,7 @@ struct Instance {
     return j;
   }
   json config_json() const {
-    return json{{"id", id}, {"name", name}, {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width},
+    return json{{"id", id}, {"name", name}, {"backend", backend}, {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width},
                 {"height", height}, {"dpi", dpi}, {"renderer", renderer}, {"adb_port", adb_port},
                 {"scrcpy_port", scrcpy_port}, {"keymap", keymap}, {"autostart", autostart}, {"gps", gps}};
   }
@@ -287,6 +312,50 @@ static std::string qemu_bin() { return g_sys + "/usr/bin/qemu-system-x86_64"; }
 
 static void display_flow(Instance* I);
 static void tick_flow(Instance* I);
+
+static void waydroid_flow(Instance* I) {
+  auto setstate = [&](const std::string& state, const std::string& error = "") {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->state = state;
+    if (!error.empty()) I->last_error = error;
+  };
+  run({"waydroid", "container", "start"}, 30000);
+  if (!I->running) return;
+  run({"waydroid", "session", "start"}, 30000);
+  if (!I->running) return;
+  bool ready = false;
+  int64_t end = now_ms() + 120000;
+  while (I->running && now_ms() < end) {
+    auto uptime = run({"waydroid", "uptime"}, 10000);
+    if (!uptime.timed_out && uptime.exit_code == 0) { ready = true; break; }
+    sleep(2);
+  }
+  if (!I->running) return;
+  if (!ready) {
+    setstate("error", "Waydroid did not become ready");
+    I->running = false;
+    return;
+  }
+  auto prop = run({"waydroid", "prop", "set", "persist.waydroid.multi_windows", "true"}, 15000);
+  if (prop.exit_code != 0)
+    logmsg("[" + I->id + "] could not set Waydroid multi-window property: " + trim(prop.err));
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->boot_completed = true;
+    I->boot_ms = wall_ms() - I->start_ms;
+    I->state = "online";
+  }
+  while (I->running) {
+    sleep(5);
+    if (!I->running) break;
+    auto uptime = run({"waydroid", "uptime"}, 10000);
+    if (uptime.timed_out || uptime.exit_code != 0) {
+      setstate("offline", "Waydroid session stopped unexpectedly");
+      I->boot_completed = false;
+      I->running = false;
+    }
+  }
+}
 
 static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run) {
   std::string acc;
@@ -574,6 +643,11 @@ static void tick_flow(Instance* I) {
 static void stop_instance(Instance* I) {
   bool was = I->running.exchange(false);
   I->display_on = false;
+  if (I->backend == "waydroid" && I->boot_thr.joinable()) I->boot_thr.join();
+  if (I->backend == "waydroid") {
+    run({"waydroid", "session", "stop"}, 30000);
+    run({"waydroid", "container", "stop"}, 30000);
+  }
   if (I->qemu_pid > 0) {
     kill(I->qemu_pid, SIGTERM);
     kill(I->qemu_pid, SIGCONT);
@@ -599,7 +673,7 @@ static bool start_instance(Instance* I) {
   if (I->boot_thr.joinable()) I->boot_thr.join();
   if (I->disp_thr.joinable()) I->disp_thr.join();
   if (I->tick_thr.joinable()) I->tick_thr.join();
-  if (!exists(g_home + "/system/sysdisk.img")) {
+  if (I->backend != "waydroid" && !exists(g_home + "/system/sysdisk.img")) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "error";
     I->last_error = "system image missing. Run scripts/setup.sh first.";
@@ -618,7 +692,8 @@ static bool start_instance(Instance* I) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "starting";
   }
-  I->boot_thr = std::thread([I]() { boot_flow(I); });
+  if (I->backend == "waydroid") I->boot_thr = std::thread([I]() { waydroid_flow(I); });
+  else I->boot_thr = std::thread([I]() { boot_flow(I); });
   return true;
 }
 
@@ -643,6 +718,8 @@ static void load_instances() {
       I->id = j.value("id", "");
       if (I->id.empty()) continue;
       I->name = j.value("name", I->id);
+      I->backend = j.value("backend", "qemu");
+      if (I->backend != "qemu" && I->backend != "waydroid") I->backend = "qemu";
       I->cpus = j.value("cpus", 2); I->mem_mb = j.value("mem_mb", 2048);
       I->width = j.value("width", 1024); I->height = j.value("height", 768); I->dpi = j.value("dpi", 160);
       I->renderer = j.value("renderer", "auto");
@@ -999,6 +1076,9 @@ int main(int argc, char** argv) {
     if (I->id.empty()) I->id = "inst-" + random_hex(4);
     if (g_inst.count(I->id)) return from_json(err_json("instance id already exists", 409));
     I->name = b.value("name", "StackLinux " + I->id);
+    I->backend = b.value("backend", probe_android_backend());
+    if (I->backend != "qemu" && I->backend != "waydroid")
+      return from_json(err_json("backend must be qemu or waydroid"));
     I->cpus = std::max(1, b.value("cpus", 2));
     I->mem_mb = std::max(512, b.value("mem_mb", 2048));
     I->width = b.value("width", 1024); I->height = b.value("height", 768); I->dpi = b.value("dpi", 160);
@@ -1053,6 +1133,7 @@ int main(int argc, char** argv) {
     N->id = b.value("id", "inst-" + random_hex(4));
     if (g_inst.count(N->id)) return from_json(err_json("instance id already exists", 409));
     N->name = b.value("name", I->name + " copy");
+    N->backend = I->backend;
     N->cpus = b.value("cpus", I->cpus); N->mem_mb = b.value("mem_mb", I->mem_mb);
     N->width = b.value("width", I->width); N->height = b.value("height", I->height); N->dpi = b.value("dpi", I->dpi);
     N->renderer = b.value("renderer", I->renderer); N->keymap = b.value("keymap", I->keymap);
@@ -1077,11 +1158,19 @@ int main(int argc, char** argv) {
     if (!I) return from_json(err_json("instance not found", 404));
     json b;
     try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    std::string requested_backend = b.value("backend", "");
+    if (!requested_backend.empty() && requested_backend != "qemu" && requested_backend != "waydroid")
+      return from_json(err_json("backend must be qemu or waydroid"));
     {
       std::lock_guard<std::mutex> lk(I->mu);
+      if (I->running && !requested_backend.empty() && requested_backend != I->backend)
+        return from_json(err_json("stop the instance before changing backend", 409));
       I->name = b.value("name", I->name);
       I->keymap = b.value("keymap", I->keymap);
       I->autostart = b.value("autostart", I->autostart);
+      if (!requested_backend.empty()) {
+        I->backend = requested_backend;
+      }
       if (!I->running) {
         I->cpus = std::max(1, b.value("cpus", I->cpus));
         I->mem_mb = std::max(512, b.value("mem_mb", I->mem_mb));
@@ -1160,6 +1249,20 @@ int main(int argc, char** argv) {
     auto I = get_inst(req.params.at("id"));
     if (!I) return from_json(err_json("instance not found", 404));
     if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    if (I->backend == "waydroid") {
+      auto r = run({"waydroid", "app", "list"}, 60000);
+      if (r.exit_code != 0) return from_json(err_json("waydroid app list failed: " + trim(r.err), 502));
+      json apps = json::array();
+      for (auto& line : split(r.out, '\n')) {
+        std::string pkg = trim(line);
+        if (starts_with(pkg, "-")) pkg = trim(pkg.substr(1));
+        if (pkg.find('.') == std::string::npos || pkg.find(' ') != std::string::npos) continue;
+        auto dot = pkg.find_last_of('.');
+        std::string label = dot != std::string::npos && dot + 1 < pkg.size() ? pkg.substr(dot + 1) : pkg;
+        apps.push_back({{"package", pkg}, {"label", label}, {"version", ""}});
+      }
+      return from_json(json{{"ok", true}, {"apps", apps}});
+    }
     auto r = I->adb.shell("pm list packages -3", 60000);
     json apps = json::array();
     for (auto& line : split(r.out, '\n')) {
@@ -1178,6 +1281,17 @@ int main(int argc, char** argv) {
     auto I = get_inst(req.params.at("id"));
     if (!I) return from_json(err_json("instance not found", 404));
     if (!I->boot_completed) return from_json(err_json("instance not online", 409));
+    if (I->backend == "waydroid") {
+      auto r = run({"waydroid", "app", "list"}, 60000);
+      json packages = json::array();
+      for (auto& line : split(r.out, '\n')) {
+        std::string pkg = trim(line);
+        if (starts_with(pkg, "-")) pkg = trim(pkg.substr(1));
+        if (pkg.find('.') != std::string::npos && pkg.find(' ') == std::string::npos)
+          packages.push_back(pkg);
+      }
+      return from_json(json{{"ok", r.exit_code == 0}, {"packages", packages}});
+    }
     auto r = I->adb.shell("pm list packages", 60000);
     json arr = json::array();
     for (auto& line : split(r.out, '\n')) {
@@ -1194,6 +1308,11 @@ int main(int argc, char** argv) {
     json b; try { b = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
     std::string pkg = b.value("package", "");
     if (pkg.empty()) return from_json(err_json("package required"));
+    if (I->backend == "waydroid") {
+      auto r = run({"waydroid", "app", "launch", pkg}, 60000);
+      std::string output = trim(r.out + " " + r.err);
+      return from_json(json{{"ok", r.exit_code == 0 && !r.timed_out}, {"package", pkg}, {"output", output}});
+    }
     auto r = I->adb.shell("monkey -p " + sh_quote(pkg) + " -c android.intent.category.LAUNCHER 1", 60000);
     std::string o = trim(r.out + " " + r.err);
     bool ok = o.find("Events injected: 1") != std::string::npos;

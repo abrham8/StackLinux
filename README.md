@@ -20,6 +20,8 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 - Click **Keymap** (or press F2) in the running viewer to add, move, resize and bind controls; profiles are saved per package in `~/.config/stacklinux/keymaps/`.
 - The daemon watches the QEMU process. If QEMU dies, the instance is marked
   offline and can be started again.
+- On a compatible Linux desktop, the daemon can use Waydroid for a shared-kernel
+  Android session and launch apps in separate desktop windows.
 
 ## Requirements
 
@@ -126,6 +128,55 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 | `GET /api/logs?lines=120` | Recent daemon log lines |
 | `POST /api/shutdown` | Stop all instances and exit the daemon |
 
+New instances use the detected backend by default. Pass `"backend":"qemu"` or
+`"backend":"waydroid"` to `POST /api/instances` to select one explicitly; the
+backend is included in instance summaries and can be changed while stopped.
+Older saved instances remain on QEMU.
+
+## Fast mode (waydroid)
+
+Waydroid runs Android in a Linux container and shares the host kernel and GPU.
+The daemon probe selects it only when Waydroid, LXC, a binder device/module, a
+GPU render node, and an active Wayland or X11 session are available. Otherwise
+new instances use the existing QEMU backend.
+
+On a supported Debian/Ubuntu desktop, install and initialize Waydroid:
+
+```sh
+sudo apt install waydroid
+sudo waydroid init -s GAPPS
+```
+
+The kernel must provide `binder_linux` (typically `CONFIG_ANDROID_BINDER_IPC`
+and binderfs); check that `/dev/binder`, `/dev/hwbinder`, and `/dev/vndbinder`
+or binderfs devices are present. A DRM render node such as
+`/dev/dri/renderD128`, LXC, and a logged-in Wayland or X11 desktop are also
+required. The daemon sets `persist.waydroid.multi_windows` to `true` when the
+Waydroid session starts, allowing apps to appear as separate resizable desktop
+windows. Run the daemon with the permissions required to start and stop the
+Waydroid container.
+
+For ARM-only apps, the optional helper installs libndk translation using
+[casualsnek/waydroid_script](https://github.com/casualsnek/waydroid_script):
+
+```sh
+bash scripts/waydroid-setup.sh
+```
+
+## redroid alternative
+
+redroid is another container-based option, but is currently a manual Docker
+path rather than a daemon-managed backend. It requires binder devices and a
+host GPU render node:
+
+```sh
+docker run -d --name redroid --privileged \
+  -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
+  -v /dev/vndbinder:/dev/vndbinder -v /dev/dri:/dev/dri \
+  -p 5555:5555 redroid/redroid:11.0.0-latest \
+  androidboot.redroid_gpu_mode=host
+```
+
 ## Project layout
 
 - `daemon/` — the `stacklinuxd` daemon and its HTTP API.
@@ -141,10 +192,70 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 - Software rendering is slow: without KVM and a GPU, the display updates at
   about half a frame per second, and boot can take minutes. This is not
   usable for games yet.
+<<<<<<< copilot/create-key-map-editor
 - ARM-only Android apps do not run yet. There is no ARM translation
   (libndk/libhoudini) yet, so only x86_64 apps work.
 - There is no separate launcher GUI yet. You start apps through the demo
   script or HTTP API; use the **Keymap** button in the running viewer to edit
   package-specific controls.
+=======
+<<<<<<< copilot/add-container-backend-detection
+- Waydroid app start/stop and app launch are implemented but have not been
+  exercised on a real Linux desktop with a Waydroid installation. QEMU remains
+  the tested path in the current development environment.
+=======
+>>>>>>> main
+- ARM-only Android apps require the optional translation installation below;
+  ARM app compatibility is not yet verified.
+- There is no launcher GUI yet. You start apps through the demo script or
+  the HTTP API, and the keymap overlay editor is not done yet.
+>>>>>>> main
 - First boot is slow even with KVM (Android compiles bundled apps), and
   killing QEMU by hand makes the next boot slower still.
+
+## ARM apps (libndk)
+
+The optional `scripts/install-libndk.sh` downloads Google's libndk translation
+prebuilt at install time and configures the Android guest to translate ARM
+native code on x86_64. The proprietary libndk binaries are **not included** in
+this repository; their redistribution may be restricted by their license.
+The installer uses the Android 11 bundle by default, based on the
+[casualsnek/waydroid_script libndk installer](https://github.com/casualsnek/waydroid_script/blob/main/stuff/ndk.py),
+and checks its upstream MD5 before installing.
+
+For a running QEMU guest, make sure `adb` is on `PATH` (or set
+`ANDROID_SERIAL`, for example `127.0.0.1:15558`), then run:
+
+```sh
+bash scripts/install-libndk.sh --dry-run
+bash scripts/install-libndk.sh
+# Reboot the guest after installation:
+bash scripts/install-libndk.sh --verify
+```
+
+The QEMU guest must support `adb root` and remounting `/system` read-write.
+Waydroid with overlay mounts can use the same installer:
+
+```sh
+sudo bash scripts/install-libndk.sh --target waydroid
+bash scripts/install-libndk.sh --target waydroid --verify
+```
+
+If Waydroid overlays are disabled, use
+[waydroid_script's documented libndk install](https://github.com/casualsnek/waydroid_script#install-libndk-arm-translation),
+which handles the mounted-image path. Verify with `--verify` once its guest
+is reachable using adb. `--dry-run` prints the selected bundle URL and planned
+operations without downloading or changing a guest.
+
+The optional [Slappy826/libndk-fixer](https://github.com/Slappy826/libndk-fixer)
+is a Roblox-specific workaround, not a general stability patch, and is not
+bundled or automatically installed. Its upstream manual instructions are to
+obtain/build `libndk_fixer.so`, put it in
+`/var/lib/waydroid/overlay/system/lib64/`, and change
+`ro.dalvik.vm.native.bridge` to `libndk_fixer.so`; follow that project's
+instructions. For Waydroid, keep the property change in the `[properties]`
+section of `/var/lib/waydroid/waydroid.cfg` as well as its generated
+`waydroid_base.prop`, so an upgrade does not overwrite it. The documented
+overlay destination applies only when Waydroid overlays are enabled.
+This optional fix and running an actual ARM-only app/game have not been tested
+in StackLinux.
