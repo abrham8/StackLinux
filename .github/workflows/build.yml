@@ -1,0 +1,47 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make libx11-dev curl
+
+      - name: Build daemon
+        run: make -C daemon
+
+      - name: Build viewer
+        run: |
+          mkdir -p build
+          g++ -std=c++17 -O2 -o build/stacklinux-viewer viewer/stacklinux-viewer.cpp -lX11 -pthread
+
+      - name: Build launcher (if present)
+        run: |
+          if [ -f launcher/Makefile ]; then make -C launcher; else echo "launcher/Makefile not in this commit, skipping"; fi
+
+      - name: Daemon smoke test (start and list instances)
+        run: |
+          export SL_HOME="$RUNNER_TEMP/sl-home"
+          mkdir -p "$SL_HOME"
+          ./build/stacklinuxd > "$RUNNER_TEMP/daemon.log" 2>&1 &
+          DAEMON_PID=$!
+          trap 'kill $DAEMON_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS -m 2 http://127.0.0.1:19400/api/instances > "$RUNNER_TEMP/instances.json"; then
+              cat "$RUNNER_TEMP/instances.json"
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "daemon did not answer on port 19400"
+          cat "$RUNNER_TEMP/daemon.log"
+          exit 1
