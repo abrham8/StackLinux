@@ -279,7 +279,7 @@ struct Instance {
     json j{{"id", id}, {"name", name}, {"state", state}, {"error", last_error},
            {"backend", backend},
            {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width}, {"height", height}, {"dpi", dpi},
-           {"renderer", renderer_used.empty() ? renderer : renderer_used},
+           {"renderer", (renderer_used.empty() || state == "stopped") ? renderer : renderer_used},
            {"gpu", gpu_used}, {"accel", accel_used}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
