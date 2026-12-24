@@ -17,6 +17,7 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
   mouse and touch input go through a scrcpy server control channel.
 - Key mapping works: host keys map to taps, swipes, D-pad, mouse-look
   aiming, skillshots, macros and gamepad buttons.
+- Click **Keymap** (or press F2) in the running viewer to add, move, resize and bind controls; profiles are saved per package in `~/.config/stacklinux/keymaps/`.
 - The daemon watches the QEMU process. If QEMU dies, the instance is marked
   offline and can be started again.
 - On a compatible Linux desktop, the daemon can use Waydroid for a shared-kernel
@@ -191,6 +192,13 @@ docker run -d --name redroid --privileged \
 - Software rendering is slow: without KVM and a GPU, the display updates at
   about half a frame per second, and boot can take minutes. This is not
   usable for games yet.
+<<<<<<< copilot/create-key-map-editor
+- ARM-only Android apps do not run yet. There is no ARM translation
+  (libndk/libhoudini) yet, so only x86_64 apps work.
+- There is no separate launcher GUI yet. You start apps through the demo
+  script or HTTP API; use the **Keymap** button in the running viewer to edit
+  package-specific controls.
+=======
 <<<<<<< copilot/add-container-backend-detection
 - Waydroid app start/stop and app launch are implemented but have not been
   exercised on a real Linux desktop with a Waydroid installation. QEMU remains
@@ -201,6 +209,7 @@ docker run -d --name redroid --privileged \
   ARM app compatibility is not yet verified.
 - There is no launcher GUI yet. You start apps through the demo script or
   the HTTP API, and the keymap overlay editor is not done yet.
+>>>>>>> main
 - First boot is slow even with KVM (Android compiles bundled apps), and
   killing QEMU by hand makes the next boot slower still.
 

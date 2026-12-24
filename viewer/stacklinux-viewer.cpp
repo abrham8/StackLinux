@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include "keymap_profile.hpp"
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,6 +28,17 @@
 static std::string g_host = "127.0.0.1";
 static int g_port = 19400;
 static std::string g_inst = "beta";
+static std::string g_package;
+static std::string g_profile_path;
+static sl::KeymapProfile g_profile;
+static bool g_editing = false;
+static bool g_aim_active = false;
+static double g_aim_x = 0.5, g_aim_y = 0.5;
+static int g_selected = -1;
+static size_t g_dpad_key_index = 0;
+static bool g_dragging = false, g_resizing = false;
+static int g_drag_x = 0, g_drag_y = 0;
+static std::map<std::string, std::chrono::steady_clock::time_point> g_repeats;
 
 struct HttpResponse {
   int status = 0;
@@ -141,18 +154,173 @@ static void post_input(const std::string& json) {
   }).detach();
 }
 
+static double norm(int value, int extent) {
+  return extent > 1 ? std::clamp((double)value / (extent - 1), 0.0, 1.0) : 0.5;
+}
+
+static void post_tap(double x, double y, int duration) {
+  char body[160];
+  snprintf(body, sizeof(body), "{\"type\":\"tap\",\"x\":%.5f,\"y\":%.5f,\"duration_ms\":%d}",
+           std::clamp(x, 0.0, 1.0), std::clamp(y, 0.0, 1.0), duration);
+  post_input(body);
+}
+
+static void draw_label(Display* dpy, Window win, GC gc, int x, int y, const std::string& text) {
+  XDrawString(dpy, win, gc, x, y, text.c_str(), (int)text.size());
+}
+
+static void draw_keymap(Display* dpy, Window win, GC gc, int width, int height,
+                        unsigned long normal, unsigned long selected) {
+  const unsigned long white = WhitePixel(dpy, DefaultScreen(dpy));
+  auto button = [&](int x, int button_width, const char* text) {
+    XSetForeground(dpy, gc, white);
+    XDrawRectangle(dpy, win, gc, x, 6, button_width, 24);
+    draw_label(dpy, win, gc, x + 7, 23, text);
+  };
+  button(8, 92, g_editing ? "Editing [F2]" : "Keymap [F2]");
+  if (g_editing) {
+    button(108, 78, "Add tap");
+    button(194, 92, "Add D-pad");
+    button(294, 92, "Add repeat");
+    button(394, 92, "Add aim");
+    button(494, 80, "Add fire");
+    button(582, 100, "Add right");
+  }
+  for (size_t i = 0; i < g_profile.items.size(); ++i) {
+    const auto& item = g_profile.items[i];
+    int cx = (int)(item.x * width), cy = (int)(item.y * height);
+    int iw = std::max(24, (int)(item.w * width)), ih = std::max(24, (int)(item.h * height));
+    XSetForeground(dpy, gc, (int)i == g_selected ? selected : normal);
+    XDrawRectangle(dpy, win, gc, cx - iw / 2, cy - ih / 2, iw, ih);
+    XDrawLine(dpy, win, gc, cx - 5, cy, cx + 5, cy);
+    XDrawLine(dpy, win, gc, cx, cy - 5, cx, cy + 5);
+    if (item.type == "dpad") {
+      XDrawLine(dpy, win, gc, cx - iw / 2, cy, cx + iw / 2, cy);
+      XDrawLine(dpy, win, gc, cx, cy - ih / 2, cx, cy + ih / 2);
+    }
+    std::string label = item.type + (item.key.empty() ? "" : ":" + item.key);
+    if (item.type == "dpad" && !item.keys.empty()) {
+      label += ":";
+      for (size_t j = 0; j < item.keys.size(); ++j) {
+        if (j) label += ",";
+        label += item.keys[j];
+      }
+    }
+    XDrawString(dpy, win, gc, cx - iw / 2, cy - ih / 2 - 3, label.c_str(), (int)label.size());
+    if (g_editing && (int)i == g_selected)
+      XFillRectangle(dpy, win, gc, cx + iw / 2 - 8, cy + ih / 2 - 8, 8, 8);
+  }
+  if (g_editing && g_selected >= 0 && g_selected < (int)g_profile.items.size())
+    draw_label(dpy, win, gc, 10, height - 12,
+               "Select a marker; press keys to bind (four for D-pad), drag to move, corner to resize, Delete to remove.");
+}
+
+static void add_item(const std::string& type) {
+  sl::KeymapItem item;
+  item.type = type;
+  item.x = 0.5;
+  item.y = 0.5;
+  if (type == "dpad") {
+    item.keys = {"W", "S", "A", "D"};
+    item.w = item.h = 0.16;
+    g_dpad_key_index = 0;
+  } else if (type == "repeat") {
+    item.key = "R";
+  } else if (type == "aimtank") {
+    item.key = "ShiftLeft";
+  } else if (type == "fire") {
+    item.key = "Mouse1";
+  } else if (type == "right_click") {
+    item.key = "Mouse2";
+  } else {
+    item.key = "A";
+  }
+  g_profile.items.push_back(item);
+  g_selected = (int)g_profile.items.size() - 1;
+}
+
+static bool inside(int x, int y, int left, int top, int width, int height) {
+  return x >= left && y >= top && x <= left + width && y <= top + height;
+}
+
+static void handle_key_press(Display* dpy, XKeyEvent& event) {
+  const KeySym symbol = XLookupKeysym(&event, 0);
+  if (symbol == XK_F2) {
+    g_editing = !g_editing;
+    g_dragging = g_resizing = false;
+    if (g_editing) XGrabKeyboard(dpy, event.window, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+    else {
+      XUngrabKeyboard(dpy, CurrentTime);
+      if (!g_profile_path.empty()) sl::save_keymap_profile(g_profile_path, g_profile);
+    }
+    return;
+  }
+  if (g_editing) {
+    if (symbol == XK_Delete || symbol == XK_BackSpace) {
+      if (g_selected >= 0 && g_selected < (int)g_profile.items.size()) {
+        g_profile.items.erase(g_profile.items.begin() + g_selected);
+        g_selected = -1;
+      }
+    } else if (g_selected >= 0 && g_selected < (int)g_profile.items.size()) {
+      std::string key = key_name(dpy, event);
+      if (!key.empty()) {
+        auto& item = g_profile.items[g_selected];
+        if (item.type == "dpad") {
+          if (item.keys.size() < 4) item.keys.resize(4);
+          item.keys[g_dpad_key_index++ % 4] = key;
+        } else {
+          item.key = key;
+        }
+      }
+    }
+    return;
+  }
+
+  const std::string key = key_name(dpy, event);
+  for (const auto& item : g_profile.items) {
+    if (item.type == "dpad") {
+      for (size_t direction = 0; direction < item.keys.size() && direction < 4; ++direction) {
+        if (item.keys[direction] != key) continue;
+        const double dx[] = {0, 0, -item.w * 0.35, item.w * 0.35};
+        const double dy[] = {-item.h * 0.35, item.h * 0.35, 0, 0};
+        post_tap(item.x + dx[direction], item.y + dy[direction], item.duration_ms);
+        return;
+      }
+    } else if ((item.type == "tap" || item.type == "repeat" || item.type == "fire") && item.key == key) {
+      if (item.type == "repeat") {
+        g_repeats[key] = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(item.interval_ms);
+      }
+      post_tap(item.x, item.y, item.duration_ms);
+      return;
+    } else if (item.type == "aimtank" && item.key == key) {
+      g_aim_active = !g_aim_active;
+      if (g_aim_active) { g_aim_x = item.x; g_aim_y = item.y; }
+      return;
+    }
+  }
+  if (!key.empty()) post_input("{\"type\":\"key\",\"key\":\"" + json_escape(key) + "\",\"action\":\"down\"}");
+}
+
 int main(int argc, char** argv) {
   std::string title;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--instance" && i + 1 < argc) g_inst = argv[++i];
+    else if (a == "--package" && i + 1 < argc) g_package = argv[++i];
     else if (a == "--host" && i + 1 < argc) g_host = argv[++i];
     else if (a == "--port" && i + 1 < argc) g_port = atoi(argv[++i]);
     else if (a == "--title" && i + 1 < argc) title = argv[++i];
     else if (a == "--help") {
-      printf("usage: stacklinux-viewer --instance <id> [--host 127.0.0.1] [--port 19400] [--title <t>]\n");
+      printf("usage: stacklinux-viewer --instance <id> [--package <package>] [--host 127.0.0.1] [--port 19400] [--title <t>]\n");
       return 0;
     }
+  }
+  if (!g_package.empty() && sl::valid_package(g_package)) {
+    g_profile.package = g_package;
+    g_profile_path = sl::keymap_profile_path(g_package);
+    sl::load_keymap_profile(g_profile_path, g_profile);
+    g_profile.package = g_package;
   }
   if (title.empty()) title = "StackLinux - " + g_inst;
   Display* dpy = XOpenDisplay(nullptr);
@@ -191,6 +359,7 @@ int main(int argc, char** argv) {
       XEvent ev;
       XNextEvent(dpy, &ev);
       if (ev.type == ClientMessage && (Atom)ev.xclient.data.l[0] == wm_delete) {
+        if (!g_profile_path.empty()) sl::save_keymap_profile(g_profile_path, g_profile);
         XCloseDisplay(dpy);
         return 0;
       }
@@ -200,33 +369,131 @@ int main(int argc, char** argv) {
           fetch_now = true;
         }
       } else if (ev.type == KeyPress) {
-        std::string k = key_name(dpy, ev.xkey);
-        if (!k.empty()) post_input("{\"type\":\"key\",\"key\":\"" + json_escape(k) + "\",\"action\":\"down\"}");
+        handle_key_press(dpy, ev.xkey);
       } else if (ev.type == KeyRelease) {
         std::string k = key_name(dpy, ev.xkey);
-        if (!k.empty()) post_input("{\"type\":\"key\",\"key\":\"" + json_escape(k) + "\",\"action\":\"up\"}");
+        auto repeat = g_repeats.find(k);
+        if (repeat != g_repeats.end()) g_repeats.erase(repeat);
+        bool mapped = false;
+        for (const auto& item : g_profile.items)
+          if (item.key == k || std::find(item.keys.begin(), item.keys.end(), k) != item.keys.end()) mapped = true;
+        if (!g_editing && !mapped && !k.empty())
+          post_input("{\"type\":\"key\",\"key\":\"" + json_escape(k) + "\",\"action\":\"up\"}");
       } else if (ev.type == ButtonPress) {
         std::string btn = ev.xbutton.button == Button1 ? "Mouse1" : (ev.xbutton.button == Button3 ? "Mouse2" : "");
-        if (!btn.empty()) {
-          post_input("{\"type\":\"mouse_button\",\"key\":\"" + btn + "\",\"action\":\"down\"}");
-          if (btn == "Mouse1") {
-            double nx = fw > 0 ? std::min(1.0, std::max(0.0, (double)ev.xbutton.x / (w - 1))) : 0.5;
-            double ny = fh > 0 ? std::min(1.0, std::max(0.0, (double)ev.xbutton.y / (h - 1))) : 0.5;
-            char b[160];
-            snprintf(b, sizeof(b), "{\"type\":\"tap\",\"x\":%.4f,\"y\":%.4f,\"duration_ms\":40}", nx, ny);
-            post_input(b);
+        if (ev.xbutton.button == Button1 && inside(ev.xbutton.x, ev.xbutton.y, 8, 6, 92, 24)) {
+          g_editing = !g_editing;
+          g_dragging = g_resizing = false;
+          last_mx = -1;
+          if (g_editing) XGrabKeyboard(dpy, win, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+          else {
+            XUngrabKeyboard(dpy, CurrentTime);
+            if (!g_profile_path.empty()) sl::save_keymap_profile(g_profile_path, g_profile);
+          }
+        } else if (g_editing && ev.xbutton.button == Button1) {
+          int x = ev.xbutton.x, y = ev.xbutton.y;
+          if (inside(x, y, 108, 6, 78, 24)) {
+            add_item("tap");
+          } else if (inside(x, y, 194, 6, 92, 24)) {
+            add_item("dpad");
+          } else if (inside(x, y, 294, 6, 92, 24)) {
+            add_item("repeat");
+          } else if (inside(x, y, 394, 6, 92, 24)) {
+            add_item("aimtank");
+          } else if (inside(x, y, 494, 6, 80, 24)) {
+            add_item("fire");
+          } else if (inside(x, y, 582, 6, 100, 24)) {
+            add_item("right_click");
+          } else {
+            g_selected = -1;
+            for (size_t i = 0; i < g_profile.items.size(); ++i) {
+              const auto& item = g_profile.items[i];
+              int cx = (int)(item.x * w), cy = (int)(item.y * h);
+              int iw = std::max(24, (int)(item.w * w)), ih = std::max(24, (int)(item.h * h));
+              if (!inside(x, y, cx - iw / 2, cy - ih / 2, iw, ih)) continue;
+              g_selected = (int)i;
+              g_drag_x = x;
+              g_drag_y = y;
+              g_resizing = x >= cx + iw / 2 - 12 && y >= cy + ih / 2 - 12;
+              g_dragging = !g_resizing;
+              if (g_profile.items[i].type == "dpad") g_dpad_key_index = 0;
+              if (g_dragging || g_resizing)
+                XGrabPointer(dpy, win, False, PointerMotionMask | ButtonReleaseMask, GrabModeAsync,
+                             GrabModeAsync, None, None, CurrentTime);
+              break;
+            }
+          }
+        } else if (g_editing && ev.xbutton.button == Button3) {
+          g_selected = -1;
+          for (size_t i = 0; i < g_profile.items.size(); ++i) {
+            const auto& item = g_profile.items[i];
+            if (inside(ev.xbutton.x, ev.xbutton.y, (int)(item.x * w) - 12, (int)(item.y * h) - 12, 24, 24))
+              g_selected = (int)i;
+          }
+          if (g_selected >= 0) {
+            g_profile.items.erase(g_profile.items.begin() + g_selected);
+            g_selected = -1;
+          }
+        } else if (!btn.empty() && !g_editing) {
+          bool mapped = false;
+          if (btn == "Mouse1" && g_aim_active) {
+            post_tap(g_aim_x, g_aim_y, 40);
+            mapped = true;
+          }
+          if (!mapped) {
+            for (const auto& item : g_profile.items) {
+              if ((item.type == "right_click" && btn == "Mouse2") ||
+                  (item.type == "fire" && item.key == btn)) {
+                post_tap(item.x, item.y, item.duration_ms);
+                mapped = true;
+                break;
+              }
+            }
+          }
+          if (!mapped) {
+            post_input("{\"type\":\"mouse_button\",\"key\":\"" + btn + "\",\"action\":\"down\"}");
+            if (btn == "Mouse1")
+              post_tap(norm(ev.xbutton.x, w), norm(ev.xbutton.y, h), 40);
           }
         }
       } else if (ev.type == ButtonRelease) {
         std::string btn = ev.xbutton.button == Button1 ? "Mouse1" : (ev.xbutton.button == Button3 ? "Mouse2" : "");
-        if (!btn.empty()) post_input("{\"type\":\"mouse_button\",\"key\":\"" + btn + "\",\"action\":\"up\"}");
+        if (g_editing && ev.xbutton.button == Button1) {
+          g_dragging = g_resizing = false;
+          XUngrabPointer(dpy, CurrentTime);
+        } else if (!g_editing && !btn.empty()) {
+          bool mapped = false;
+          for (const auto& item : g_profile.items)
+            if ((item.type == "right_click" && btn == "Mouse2") ||
+                (item.type == "fire" && item.key == btn)) mapped = true;
+          if (!mapped) post_input("{\"type\":\"mouse_button\",\"key\":\"" + btn + "\",\"action\":\"up\"}");
+        }
       } else if (ev.type == MotionNotify) {
-        if (last_mx >= 0) {
+        if (g_editing && g_selected >= 0 && g_selected < (int)g_profile.items.size() && (g_dragging || g_resizing)) {
+          auto& item = g_profile.items[g_selected];
+          if (g_dragging) {
+            item.x = norm((int)(item.x * w) + ev.xmotion.x - g_drag_x, w);
+            item.y = norm((int)(item.y * h) + ev.xmotion.y - g_drag_y, h);
+          } else {
+            item.w = std::clamp(item.w + (double)(ev.xmotion.x - g_drag_x) / std::max(1, w), 0.02, 1.0);
+            item.h = std::clamp(item.h + (double)(ev.xmotion.y - g_drag_y) / std::max(1, h), 0.02, 1.0);
+          }
+          g_drag_x = ev.xmotion.x;
+          g_drag_y = ev.xmotion.y;
+        } else if (!g_editing && last_mx >= 0) {
           int dx = ev.xmotion.x - last_mx, dy = ev.xmotion.y - last_my;
-          if (dx || dy) {
-            char b[128];
-            snprintf(b, sizeof(b), "{\"type\":\"mouse_move\",\"dx\":%d,\"dy\":%d}", dx, dy);
-            post_input(b);
+          double old_aim_x = g_aim_x, old_aim_y = g_aim_y;
+          if (g_aim_active) {
+            g_aim_x = std::clamp(g_aim_x + (double)dx / std::max(1, w), 0.0, 1.0);
+            g_aim_y = std::clamp(g_aim_y + (double)dy / std::max(1, h), 0.0, 1.0);
+          }
+          bool has_aim = std::any_of(g_profile.items.begin(), g_profile.items.end(),
+                                     [](const sl::KeymapItem& item) { return item.type == "aimtank"; });
+          if ((dx || dy) && has_aim && g_aim_active) {
+            post_input("{\"type\":\"swipe\",\"x\":" + std::to_string(old_aim_x) +
+                       ",\"y\":" + std::to_string(old_aim_y) +
+                       ",\"x2\":" + std::to_string(g_aim_x) +
+                       ",\"y2\":" + std::to_string(g_aim_y) + ",\"duration_ms\":25}");
           }
         }
         last_mx = ev.xmotion.x; last_my = ev.xmotion.y;
@@ -234,6 +501,27 @@ int main(int argc, char** argv) {
     }
 
     auto now = std::chrono::steady_clock::now();
+    for (auto& repeat : g_repeats) {
+      if (now < repeat.second) continue;
+      auto item = std::find_if(g_profile.items.begin(), g_profile.items.end(), [&](const sl::KeymapItem& entry) {
+        return entry.type == "repeat" && entry.key == repeat.first;
+      });
+      if (item != g_profile.items.end()) {
+        post_tap(item->x, item->y, item->duration_ms);
+        repeat.second = now + std::chrono::milliseconds(item->interval_ms);
+      }
+    }
+    GC gc = DefaultGC(dpy, scr);
+    static unsigned long normal = WhitePixel(dpy, scr), selected = WhitePixel(dpy, scr);
+    static bool colors_ready = false;
+    if (!colors_ready) {
+      XColor color, exact;
+      if (XAllocNamedColor(dpy, DefaultColormap(dpy, scr), "#55ff88", &color, &exact)) normal = color.pixel;
+      if (XAllocNamedColor(dpy, DefaultColormap(dpy, scr), "#ff6655", &color, &exact)) selected = color.pixel;
+      colors_ready = true;
+    }
+    draw_keymap(dpy, win, gc, w, h, normal, selected);
+    XFlush(dpy);
     bool due = std::chrono::duration_cast<std::chrono::milliseconds>(now - t_last).count() >= 40;
     if (due || fetch_now) {
       fetch_now = false;
