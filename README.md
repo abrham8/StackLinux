@@ -72,8 +72,10 @@ bash scripts/setup.sh
 
 This downloads the toolchain and the Android 9 image, builds the daemon
 (`build/stacklinuxd`) and the viewer (`build/stacklinux-viewer`), and puts
-everything under `.toolchain/` and `data/`. To skip the Android image
-download and build (for example if `data/system/` is already prepared):
+everything under `.toolchain/` and `data/`. Interrupted Android image downloads
+resume on the next setup run and are checksum-verified before extraction. To
+skip the Android image download and build (for example if `data/system/` is
+already prepared):
 
 ```sh
 bash scripts/setup.sh --skip-image
