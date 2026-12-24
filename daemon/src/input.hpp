@@ -70,14 +70,36 @@ class InputChannel {
       std::lock_guard<std::mutex> rlk(read_mu_);
       prebuf_.clear();
     }
+    const std::string jar_path = "/data/local/tmp/scrcpy-server.jar";
     if (exists(scrcpy_jar)) {
       // A software-emulated guest can be slow to take the push right after boot,
       // so allow a long timeout and one retry after creating the target directory.
-      bool pushed = adb.push(scrcpy_jar, "/data/local/tmp/scrcpy-server.jar", 180000);
+      std::string push_error;
+      bool pushed = adb.push(scrcpy_jar, jar_path, 180000, &push_error);
       if (!pushed) {
         sl::run({adb_bin(), "-s", adb.serial, "shell", "mkdir -p /data/local/tmp"}, 20000);
-        pushed = adb.push(scrcpy_jar, "/data/local/tmp/scrcpy-server.jar", 180000);
+        pushed = adb.push(scrcpy_jar, jar_path, 180000, &push_error);
       }
+      if (!pushed) {
+        // Some guests refuse a direct write into /data/local/tmp. Stage the jar on
+        // the shared storage and copy it in from there.
+        std::string stage_error;
+        if (adb.push(scrcpy_jar, "/sdcard/scrcpy-server.jar", 180000, &stage_error)) {
+          adb.shell("cp /sdcard/scrcpy-server.jar /data/local/tmp/scrcpy-server.jar || "
+                    "su 0 cp /sdcard/scrcpy-server.jar /data/local/tmp/scrcpy-server.jar");
+          auto probe = [&]() {
+            auto r = adb.shell("ls -l " + jar_path + " 2>&1");
+            return r.out.find("No such file") == std::string::npos &&
+                   r.out.find("scrcpy-server.jar") != std::string::npos;
+          };
+          if (!probe()) adb.shell("chmod 644 " + jar_path);
+          pushed = probe();
+          if (!pushed) push_error += " | staged on /sdcard but the copy failed";
+        } else {
+          push_error += " | sdcard push: " + stage_error;
+        }
+      }
+      if (!pushed) push_error += " | " + trim(adb.shell("ls -ld /data/local/tmp; id").out);
       if (pushed) {
         sl::run({adb_bin(), "-s", adb.serial, "forward", "tcp:" + std::to_string(port_), "localabstract:scrcpy"}, 15000);
         std::string cmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 log_level=info control=true tunnel_forward=true";
@@ -131,7 +153,7 @@ class InputChannel {
         }
         last_error = "scrcpy server did not open its control socket";
       } else {
-        last_error = "could not push scrcpy-server.jar";
+        last_error = "could not push scrcpy-server.jar (" + push_error + ")";
       }
     } else {
       last_error = "scrcpy-server.jar missing";

@@ -33,9 +33,18 @@ static int64_t g_started_ms = wall_ms();
 
 static bool start_own_window_viewer(const std::string& instance, const std::string& package,
                                    const std::string& title, int port, std::string& error) {
-  const std::string executable = g_root + "/build/stacklinux-viewer";
-  if (access(executable.c_str(), X_OK) != 0) {
-    error = "viewer executable not found";
+  // scripts/install.sh puts the viewer in bin/, while a source build and
+  // package-beta.sh put it in build/. Look in both before giving up.
+  std::string executable;
+  for (const std::string& candidate : {g_root + "/bin/stacklinux-viewer",
+                                       g_root + "/build/stacklinux-viewer"}) {
+    if (access(candidate.c_str(), X_OK) == 0) {
+      executable = candidate;
+      break;
+    }
+  }
+  if (executable.empty()) {
+    error = "viewer executable not found (looked in bin/ and build/) build it with scripts/install.sh first";
     return false;
   }
   std::string port_text = std::to_string(port);
