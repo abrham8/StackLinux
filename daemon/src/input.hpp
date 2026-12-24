@@ -71,7 +71,14 @@ class InputChannel {
       prebuf_.clear();
     }
     if (exists(scrcpy_jar)) {
-      if (adb.push(scrcpy_jar, "/data/local/tmp/scrcpy-server.jar", 30000)) {
+      // A software-emulated guest can be slow to take the push right after boot,
+      // so allow a long timeout and one retry after creating the target directory.
+      bool pushed = adb.push(scrcpy_jar, "/data/local/tmp/scrcpy-server.jar", 180000);
+      if (!pushed) {
+        sl::run({adb_bin(), "-s", adb.serial, "shell", "mkdir -p /data/local/tmp"}, 20000);
+        pushed = adb.push(scrcpy_jar, "/data/local/tmp/scrcpy-server.jar", 180000);
+      }
+      if (pushed) {
         sl::run({adb_bin(), "-s", adb.serial, "forward", "tcp:" + std::to_string(port_), "localabstract:scrcpy"}, 15000);
         std::string cmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 log_level=info control=true tunnel_forward=true";
         spawn_bg({adb_bin(), "-s", adb.serial, "shell", cmd}, log_path);
