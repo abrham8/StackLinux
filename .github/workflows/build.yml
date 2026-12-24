@@ -11,10 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup download resume test
+        run: bash scripts/test-setup-resume.sh
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++ make libx11-dev libxft-dev libfontconfig1-dev curl
+          sudo apt-get install -y g++ make libx11-dev libxext-dev libxft-dev libfontconfig1-dev curl
 
       - name: Build daemon
         run: make -C daemon
@@ -22,7 +25,7 @@ jobs:
       - name: Build viewer
         run: |
           mkdir -p build
-          g++ -std=c++17 -O2 -o build/stacklinux-viewer viewer/stacklinux-viewer.cpp -lX11 -pthread
+          g++ -std=c++17 -O2 -o build/stacklinux-viewer viewer/stacklinux-viewer.cpp -lX11 -lXext -pthread
 
       - name: Build launcher (if present)
         run: |

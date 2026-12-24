@@ -7,13 +7,28 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#if defined(__has_include)
+#  if __has_include(<X11/extensions/XShm.h>)
+#    include <X11/extensions/XShm.h>
+#    include <sys/ipc.h>
+#    include <sys/shm.h>
+#    define SL_HAVE_XSHM 1
+#  endif
+#endif
+#ifndef SL_HAVE_XSHM
+#  define SL_HAVE_XSHM 0
+#endif
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include "keymap_profile.hpp"
 #include "own_window_geometry.hpp"
+#include "../daemon/src/frame_shm.hpp"
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -358,15 +373,203 @@ int main(int argc, char** argv) {
   XMapWindow(dpy, win);
   XFlush(dpy);
 
-  std::vector<uint8_t> px;
+  GC gc = DefaultGC(dpy, scr);
+  unsigned long normal = WhitePixel(dpy, scr), selected = WhitePixel(dpy, scr);
+  {
+    XColor color, exact;
+    if (XAllocNamedColor(dpy, DefaultColormap(dpy, scr), "#55ff88", &color, &exact)) normal = color.pixel;
+    if (XAllocNamedColor(dpy, DefaultColormap(dpy, scr), "#ff6655", &color, &exact)) selected = color.pixel;
+  }
   int fw = 0, fh = 0;
-  long last_seq = -1;
-  std::vector<uint8_t> img_buf;
-  XImage* img = nullptr;
-  double last_w = 0, last_h = 0;
-  auto t_last = std::chrono::steady_clock::now();
-  int frames = 0, last_fps_frames = 0;
-  auto fps_t0 = t_last;
+  long last_http_seq = -1;
+  std::vector<unsigned char> out_buf;
+  XImage* ximg = nullptr;
+  int out_w = 0, out_h = 0;
+  bool out_shm = false;
+#if SL_HAVE_XSHM
+  bool xshm_ok = XShmQueryExtension(dpy) != 0;
+  XShmSegmentInfo shminfo{};
+  bool shm_attached = false;
+  XImage* shmimg = nullptr;
+#endif
+  auto destroy_output = [&]() {
+#if SL_HAVE_XSHM
+    if (shmimg) {
+      if (shm_attached) XShmDetach(dpy, &shminfo);
+      XDestroyImage(shmimg);
+      shmimg = nullptr;
+    }
+    if (shm_attached) {
+      if (shminfo.shmaddr && shminfo.shmaddr != (char*)-1) shmdt(shminfo.shmaddr);
+      if (shminfo.shmid >= 0) shmctl(shminfo.shmid, IPC_RMID, nullptr);
+      shminfo = XShmSegmentInfo{};
+      shm_attached = false;
+    }
+#endif
+    if (ximg) { XDestroyImage(ximg); ximg = nullptr; }
+    out_w = out_h = 0;
+    out_shm = false;
+  };
+  auto ensure_output = [&]() -> bool {
+    if (out_w == w && out_h == h && (out_shm || ximg)) return true;
+    destroy_output();
+    if (w <= 0 || h <= 0) return false;
+#if SL_HAVE_XSHM
+    if (xshm_ok) {
+      shminfo = XShmSegmentInfo{};
+      shminfo.shmid = -1;
+      XImage* im = XShmCreateImage(dpy, DefaultVisual(dpy, scr), (unsigned)DefaultDepth(dpy, scr),
+                                   ZPixmap, nullptr, &shminfo, w, h);
+      if (im) {
+        shminfo.shmid = shmget(IPC_PRIVATE, (size_t)im->bytes_per_line * (size_t)im->height, IPC_CREAT | 0600);
+        if (shminfo.shmid >= 0) {
+          void* addr = shmat(shminfo.shmid, nullptr, 0);
+          if (addr != (void*)-1 && addr != nullptr) {
+            shminfo.shmaddr = im->data = (char*)addr;
+            shminfo.readOnly = False;
+            if (XShmAttach(dpy, &shminfo)) {
+              XSync(dpy, False);
+              shmimg = im;
+              shm_attached = true;
+              out_w = w; out_h = h; out_shm = true;
+              return true;
+            }
+            shmdt(addr);
+          }
+          shmctl(shminfo.shmid, IPC_RMID, nullptr);
+        }
+        XDestroyImage(im);
+      }
+      shminfo = XShmSegmentInfo{};
+      xshm_ok = false;
+      fprintf(stderr, "stacklinux-viewer: MIT-SHM setup failed, using XPutImage\n");
+    }
+#endif
+    out_buf.resize((size_t)w * (size_t)h * 4);
+    ximg = XCreateImage(dpy, DefaultVisual(dpy, scr), (unsigned)DefaultDepth(dpy, scr), ZPixmap, 0,
+                        (char*)out_buf.data(), (unsigned)w, (unsigned)h, 32, w * 4);
+    if (!ximg) return false;
+    ximg->byte_order = LSBFirst;
+    ximg->bitmap_bit_order = LSBFirst;
+    out_w = w; out_h = h; out_shm = false;
+    return true;
+  };
+  // Scaling state: maps are rebuilt only when source or window size changes.
+  std::vector<int> xmap;
+  int map_sw = 0, map_sh = 0, map_ww = 0, map_wh = 0;
+  int map_dw = 0, map_dh = 0, map_ox = 0, map_oy = 0;
+  auto prepare_scaling = [&](int sw, int sh) {
+    if (map_sw == sw && map_sh == sh && map_ww == w && map_wh == h) return;
+    map_sw = sw; map_sh = sh; map_ww = w; map_wh = h;
+    double fit = std::min((double)w / sw, (double)h / sh);
+    map_dw = std::max(1, (int)(sw * fit));
+    map_dh = std::max(1, (int)(sh * fit));
+    map_ox = (w - map_dw) / 2;
+    map_oy = (h - map_dh) / 2;
+    xmap.assign((size_t)map_dw, 0);
+    for (int x = 0; x < map_dw; x++) xmap[(size_t)x] = std::min(sw - 1, (x * sw) / map_dw);
+  };
+  unsigned char* dst = nullptr;
+  int dst_stride = 0;
+  auto convert_rows = [&](const unsigned char* s, int sw, int sh) {
+    for (int y = 0; y < h; y++) {
+      unsigned char* row = dst + (size_t)y * dst_stride;
+      if (sw == w && sh == h) {
+        const unsigned char* sr = s + (size_t)y * sw * 4;
+        for (int x = 0; x < w; x++) {
+          row[x * 4 + 0] = sr[x * 4 + 2];
+          row[x * 4 + 1] = sr[x * 4 + 1];
+          row[x * 4 + 2] = sr[x * 4 + 0];
+          row[x * 4 + 3] = 0;
+        }
+      } else {
+        if (y < map_oy || y >= map_oy + map_dh) { memset(row, 0, (size_t)w * 4); continue; }
+        int sy = ((y - map_oy) * sh) / map_dh;
+        if (sy >= sh) sy = sh - 1;
+        const unsigned char* sr = s + (size_t)sy * sw * 4;
+        memset(row, 0, (size_t)map_ox * 4);
+        for (int x = 0; x < map_dw; x++) {
+          const unsigned char* p = sr + (size_t)xmap[(size_t)x] * 4;
+          unsigned char* q = row + (size_t)(map_ox + x) * 4;
+          q[0] = p[2]; q[1] = p[1]; q[2] = p[0]; q[3] = 0;
+        }
+        int tail = map_ox + map_dw;
+        if (tail < w) memset(row + (size_t)tail * 4, 0, (size_t)(w - tail) * 4);
+      }
+    }
+  };
+  auto render_frame = [&](const unsigned char* s, int sw, int sh) -> bool {
+    if (sw <= 0 || sh <= 0 || sw > 4096 || sh > 4096) return false;
+    if (!ensure_output()) return false;
+    if (!(sw == w && sh == h)) prepare_scaling(sw, sh);
+    if (out_shm) {
+#if SL_HAVE_XSHM
+      dst = (unsigned char*)shmimg->data;
+      dst_stride = shmimg->bytes_per_line;
+#endif
+    } else {
+      dst = out_buf.data();
+      dst_stride = w * 4;
+    }
+    convert_rows(s, sw, sh);
+    return true;
+  };
+  auto blit_frame = [&]() {
+    if (out_shm) {
+#if SL_HAVE_XSHM
+      XShmPutImage(dpy, win, gc, shmimg, 0, 0, 0, 0, (unsigned)w, (unsigned)h, False);
+      XSync(dpy, False);
+#endif
+    } else if (ximg) {
+      ximg->data = (char*)out_buf.data();
+      XPutImage(dpy, win, gc, ximg, 0, 0, 0, 0, (unsigned)w, (unsigned)h);
+      XFlush(dpy);
+    }
+  };
+  // Shared-memory frame ring with HTTP /frame as the fallback.
+  int shm_fd = -1;
+  void* shm_base = nullptr;
+  size_t shm_len = 0;
+  uint64_t shm_last_seq = 0;
+  bool announced_shm = false, announced_http = false;
+  auto close_frame_shm = [&]() {
+    if (shm_base) { munmap(shm_base, shm_len); shm_base = nullptr; }
+    if (shm_fd >= 0) { close(shm_fd); shm_fd = -1; }
+    shm_len = 0;
+  };
+  auto open_frame_shm = [&]() -> bool {
+    if (shm_base) return true;
+    if (g_host != "127.0.0.1" && g_host != "localhost") return false;
+    std::string name = sl::frame_shm_name(g_port, g_inst);
+    int fd = shm_open(name.c_str(), O_RDONLY, 0);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(sl::FrameShmHeader)) { close(fd); return false; }
+    void* p = mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) { close(fd); return false; }
+    shm_fd = fd; shm_base = p; shm_len = (size_t)st.st_size;
+    return true;
+  };
+  auto t_last_http = std::chrono::steady_clock::now();
+  auto t_last_shm = t_last_http;
+  auto fps_t0 = t_last_http;
+  int frames = 0;
+  std::string transport = "http";
+  auto update_title = [&]() {
+    auto now = std::chrono::steady_clock::now();
+    double secs = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_t0).count() / 1000.0;
+    if (secs < 0.5 || frames == 0) return;
+    char t[200];
+    if (g_own_window)
+      snprintf(t, sizeof(t), "%s", title.c_str());
+    else
+      snprintf(t, sizeof(t), "%s  [%dx%d, %.1f fps, %s]", title.c_str(), fw, fh,
+               frames / secs, transport.c_str());
+    XStoreName(dpy, win, t);
+    XFlush(dpy);
+    frames = 0;
+    fps_t0 = now;
+  };
   bool fetch_now = true;
   int last_mx = -1, last_my = -1;
   int key_flush = 0;
@@ -535,99 +738,75 @@ int main(int argc, char** argv) {
         repeat.second = now + std::chrono::milliseconds(item->interval_ms);
       }
     }
-    GC gc = DefaultGC(dpy, scr);
-    static unsigned long normal = WhitePixel(dpy, scr), selected = WhitePixel(dpy, scr);
-    static bool colors_ready = false;
-    if (!colors_ready) {
-      XColor color, exact;
-      if (XAllocNamedColor(dpy, DefaultColormap(dpy, scr), "#55ff88", &color, &exact)) normal = color.pixel;
-      if (XAllocNamedColor(dpy, DefaultColormap(dpy, scr), "#ff6655", &color, &exact)) selected = color.pixel;
-      colors_ready = true;
-    }
     draw_keymap(dpy, win, gc, w, h, normal, selected);
     XFlush(dpy);
-    bool due = std::chrono::duration_cast<std::chrono::milliseconds>(now - t_last).count() >= 40;
-    if (due || fetch_now) {
+    bool got = false;
+    if (open_frame_shm()) {
+      auto* hdr = (sl::FrameShmHeader*)shm_base;
+      uint32_t magic = __atomic_load_n(&hdr->magic, __ATOMIC_ACQUIRE);
+      if (magic == sl::FRAME_SHM_MAGIC && hdr->version == sl::FRAME_SHM_VERSION &&
+          hdr->header_size == sizeof(sl::FrameShmHeader)) {
+        uint64_t s1 = __atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE);
+        if (s1 != 0 && s1 != shm_last_seq) {
+          uint32_t slot = __atomic_load_n(&hdr->slot, __ATOMIC_RELAXED);
+          int sw = (int)hdr->width, sh = (int)hdr->height;
+          uint32_t sb = hdr->slot_bytes;
+          size_t total = sizeof(sl::FrameShmHeader) + (size_t)sb * sl::FRAME_SHM_SLOTS;
+          if (total > shm_len) {
+            close_frame_shm();
+          } else if (slot < sl::FRAME_SHM_SLOTS && sw > 0 && sh > 0 &&
+                     sb == (uint32_t)((size_t)sw * (size_t)sh * 4)) {
+            const unsigned char* s = (const unsigned char*)shm_base + sizeof(sl::FrameShmHeader) + (size_t)slot * sb;
+            if (render_frame(s, sw, sh)) {
+              uint64_t s2 = __atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE);
+              if (s2 == s1) {
+                blit_frame();
+                shm_last_seq = s1;
+                fw = sw; fh = sh;
+                transport = "shm";
+                if (!announced_shm) {
+                  announced_shm = true;
+                  fprintf(stderr, "stacklinux-viewer: frame transport: shared memory\n");
+                }
+                frames++;
+                got = true;
+                t_last_shm = now;
+                update_title();
+              }
+            }
+          }
+        }
+      }
+    }
+    bool shm_stale = !shm_base ||
+                     std::chrono::duration_cast<std::chrono::milliseconds>(now - t_last_shm).count() > 1000;
+    bool due = std::chrono::duration_cast<std::chrono::milliseconds>(now - t_last_http).count() >= 40;
+    if (!got && shm_stale && (due || fetch_now)) {
       fetch_now = false;
-      t_last = now;
+      t_last_http = now;
       HttpResponse r;
       if (http_request("GET", "/api/instances/" + g_inst + "/frame?format=rgba", "", r) && r.status == 200) {
         long seq = header_num(r.headers, "x-seq");
         int iw = (int)header_num(r.headers, "x-width");
         int ih = (int)header_num(r.headers, "x-height");
-        if (iw > 0 && ih > 0 && r.body.size() >= (size_t)iw * ih * 4 && seq != last_seq) {
-          last_seq = seq;
-          fw = iw; fh = ih;
-          // The device frame is RGBA; X11 32bpp LSBFirst wants BGRX in memory.
-          img_buf.resize((size_t)fw * fh * 4);
-          const unsigned char* s = (const unsigned char*)r.body.data();
-          unsigned char* d = img_buf.data();
-          for (long i = 0; i < (long)fw * fh; i++) {
-            d[i * 4 + 0] = s[i * 4 + 2];
-            d[i * 4 + 1] = s[i * 4 + 1];
-            d[i * 4 + 2] = s[i * 4 + 0];
-            d[i * 4 + 3] = 0;
-          }
-          double sx = (double)w / fw, sy = (double)h / fh;
-          double fit = std::min(sx, sy);
-          int dw = (int)(fw * fit), dh = (int)(fh * fit);
-          int ox = (w - dw) / 2, oy = (h - dh) / 2;
-          if (!img || img->width != fw || img->height != fh) {
-            if (img) { XDestroyImage(img); img = nullptr; }
-            img = XCreateImage(dpy, DefaultVisual(dpy, scr), DefaultDepth(dpy, scr), ZPixmap, 0,
-                               (char*)img_buf.data(), fw, fh, 32, fw * 4);
-            img->byte_order = LSBFirst;
-            img->bitmap_bit_order = LSBFirst;
-          } else {
-            img->data = (char*)img_buf.data();
-          }
-          if (dw == w && dh == h) {
-            XPutImage(dpy, win, DefaultGC(dpy, scr), img, 0, 0, 0, 0, fw, fh);
-          } else {
-            // Scale with bilinear sampling into the window.
-            static std::vector<uint32_t> scaled;
-            scaled.resize((size_t)w * h);
-            for (int y = 0; y < h; y++) {
-              int syi = std::min(fh - 1, std::max(0, (y - oy) * fh / std::max(1, dh)));
-              for (int x = 0; x < w; x++) {
-                if (x < ox || x >= ox + dw || y < oy || y >= oy + dh) { scaled[(size_t)y * w + x] = 0xff000000u; continue; }
-                int sxi = std::min(fw - 1, std::max(0, (x - ox) * fw / std::max(1, dw)));
-                const unsigned char* p = img_buf.data() + ((size_t)syi * fw + sxi) * 4;
-                scaled[(size_t)y * w + x] = ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-              }
+        if (iw > 0 && ih > 0 && r.body.size() >= (size_t)iw * ih * 4 && seq != last_http_seq) {
+          last_http_seq = seq;
+          if (render_frame((const unsigned char*)r.body.data(), iw, ih)) {
+            blit_frame();
+            fw = iw; fh = ih;
+            transport = "http";
+            if (!announced_http) {
+              announced_http = true;
+              fprintf(stderr, "stacklinux-viewer: frame transport: HTTP fallback\n");
             }
-            static XImage* simg = nullptr;
-            if (!simg || simg->width != w || simg->height != h) {
-              if (simg) XDestroyImage(simg);
-              simg = XCreateImage(dpy, DefaultVisual(dpy, scr), DefaultDepth(dpy, scr), ZPixmap, 0,
-                                  (char*)scaled.data(), w, h, 32, w * 4);
-              simg->byte_order = LSBFirst;
-              simg->bitmap_bit_order = LSBFirst;
-            } else {
-              simg->data = (char*)scaled.data();
-            }
-            XPutImage(dpy, win, DefaultGC(dpy, scr), simg, 0, 0, 0, 0, w, h);
-          }
-          XFlush(dpy);
-          frames++;
-          if (frames == 1 || frames - last_fps_frames >= 5) {
-            double secs = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_t0).count() / 1000.0;
-            if (secs > 0) {
-              char t[160];
-              if (g_own_window)
-                snprintf(t, sizeof(t), "%s", title.c_str());
-              else
-                snprintf(t, sizeof(t), "%s  [%dx%d, %.1f fps]", title.c_str(), fw, fh,
-                         (frames - last_fps_frames) / secs);
-              XStoreName(dpy, win, t);
-            }
-            last_fps_frames = frames;
-            fps_t0 = now;
+            frames++;
+            got = true;
+            update_title();
           }
         }
       }
     }
     struct pollfd pf{XConnectionNumber(dpy), POLLIN, 0};
-    poll(&pf, 1, 30);
+    poll(&pf, 1, shm_base ? 1 : 5);
   }
 }

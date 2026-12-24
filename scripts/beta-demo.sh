@@ -4,7 +4,8 @@
 #   scripts/beta-demo.sh [package]          (default: com.android.settings)
 #
 # Environment overrides:
-#   SL_PORT (19400)  SL_DISPLAY (:99)  SL_CPUS  SL_MEM  SL_RENDERER (auto|virgl|virtio|software)
+#   SL_PORT (19400)  SL_DISPLAY (stream|screencap)  SL_CPUS  SL_MEM  SL_RENDERER (auto|virgl|virtio|software)
+#   For the X display, use DISPLAY (SL_DISPLAY=:99 is still accepted when it is not stream|screencap).
 #
 # Speed depends on the host:
 #   /dev/kvm            -> hardware CPU acceleration (KVM)
@@ -14,7 +15,11 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/.toolchain/env.sh"
 PORT="${SL_PORT:-19400}"
-DISP="${SL_DISPLAY:-:99}"
+case "${SL_DISPLAY:-}" in
+  stream|screencap) DISP="${DISPLAY:-:99}" ;;
+  "") DISP=":99" ;;
+  *) DISP="$SL_DISPLAY" ;;
+esac
 PKG="${1:-com.android.settings}"
 export SL_HOME="${SL_HOME:-$ROOT/data}"
 API="http://127.0.0.1:$PORT"
