@@ -694,8 +694,16 @@ static void boot_flow(Instance* I) {
   // Wait for ADB to come online.
   I->adb.serial = I->serial_name();
   bool adb_ok = false;
-  int64_t adb_end = now_ms() + 600000;
+  // Software emulation (TCG) boots Android far slower than KVM, so wait up to 30
+  // minutes by default and give up early only when QEMU itself dies.
+  int64_t adb_wait_ms = 1800000;
+  if (const char* v = getenv("SL_ADB_WAIT_MS")) {
+    long long n = atoll(v);
+    if (n > 0) adb_wait_ms = n;
+  }
+  int64_t adb_end = now_ms() + adb_wait_ms;
   while (I->running && now_ms() < adb_end) {
+    if (!qemu_alive()) { fail("qemu process exited during boot"); return; }
     I->adb.connect(I->serial_name());
     std::string st = I->adb.state();
     if (st == "device") { adb_ok = true; break; }

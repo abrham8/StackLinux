@@ -5,7 +5,7 @@ on:
     inputs:
       boot_minutes:
         description: Minutes to wait for Android to boot
-        default: "45"
+        default: "75"
 
 jobs:
   boot:
@@ -65,7 +65,7 @@ jobs:
           curl -fsS -m 10 -X POST http://127.0.0.1:19400/api/instances/beta/start
           echo
 
-          DEADLINE=$(( $(date +%s) + ${BOOT_MINUTES:-45} * 60 ))
+          DEADLINE=$(( $(date +%s) + ${BOOT_MINUTES:-75} * 60 ))
           STATE=starting
           while [ "$(date +%s)" -lt "$DEADLINE" ]; do
             BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
@@ -80,7 +80,7 @@ jobs:
           cat logs/instance.json || true
           echo
           if [ "$STATE" != online ]; then
-            echo "Android did not reach the online state within ${BOOT_MINUTES:-45} minutes."
+            echo "Android did not reach the online state within ${BOOT_MINUTES:-75} minutes."
             exit 1
           fi
 
