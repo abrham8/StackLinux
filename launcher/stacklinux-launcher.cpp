@@ -158,6 +158,7 @@ struct Instance {
   std::string name;
   std::string state;
   std::string backend = "qemu";
+  std::string renderer;
 };
 
 struct App {
@@ -410,7 +411,8 @@ bool refresh_instances(bool force_apps = false) {
     if (!id.empty()) {
       updated.push_back({id, json_string(item.get("name"), id),
                          json_string(item.get("state"), "unknown"),
-                         json_string(item.get("backend"), "qemu")});
+                         json_string(item.get("backend"), "qemu"),
+                         json_string(item.get("renderer"))});
     }
   }
   g_instances = std::move(updated);
@@ -883,7 +885,13 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   XSetForeground(display, gc, faint.value);
   text(display, window, gc, 12, height - 10, "Launcher design based on AndroidBox by Wolklaw, MIT", 60);
   XSetForeground(display, gc, g_status.find("not supported") != std::string::npos ? accent.value : muted.value);
-  text(display, window, gc, left + 24, height - bottom - 12, g_status, 120);
+  std::string status_line = g_status;
+  if (g_selected >= 0 && g_selected < static_cast<int>(g_instances.size())) {
+    const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
+    if (instance.backend == "qemu" && !instance.renderer.empty())
+      status_line = "Renderer: " + instance.renderer + " | " + status_line;
+  }
+  text(display, window, gc, left + 24, height - bottom - 12, status_line, 120);
 }
 
 void select_instance(int index) {

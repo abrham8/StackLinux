@@ -31,6 +31,15 @@ else
   pass "build daemon (already built)"
 fi
 
+if ! g++ -std=c++17 -o "$ROOT/build/renderer-test" "$ROOT/daemon/test/renderer_test.cpp"; then
+  fail "build renderer test"
+fi
+if ! "$ROOT/build/renderer-test"; then
+  fail "renderer selection without virtio-vga-gl"
+fi
+rm -f "$ROOT/build/renderer-test"
+pass "renderer selection without virtio-vga-gl"
+
 if [ ! -x "$ROOT/build/stacklinux-viewer" ]; then
   if ! make -C "$ROOT/viewer" >/dev/null 2>&1; then
     X11_PREFIX="${STACKLINUX_SYS:-$ROOT/.toolchain/sys}"
