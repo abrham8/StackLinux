@@ -1,0 +1,105 @@
+name: Boot check
+
+on:
+  workflow_dispatch:
+    inputs:
+      boot_minutes:
+        description: Minutes to wait for Android to boot
+        default: "45"
+
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl python3 \
+            libx11-dev libxt-dev libxext-dev libxft-dev libfontconfig1-dev libfreetype-dev \
+            ffmpeg xvfb xdotool x11-xkb-utils x11-apps imagemagick \
+            p7zip-full squashfs-tools e2fsprogs
+
+      - name: Install StackLinux and the Android image
+        timeout-minutes: 40
+        run: bash scripts/install.sh
+
+      - name: Start the virtual display
+        run: bash scripts/start-xvfb.sh :99
+
+      - name: Boot the Android instance
+        env:
+          DISPLAY: ":99"
+          BOOT_MINUTES: ${{ inputs.boot_minutes }}
+        run: |
+          set -u
+          export SL_HOME="$PWD/data"
+          mkdir -p logs "$SL_HOME"
+          (STACKLINUXD_BIN="$PWD/build/stacklinuxd" nohup bin/stacklinuxd --port 19400 --home "$SL_HOME" >> logs/daemon.out 2>&1 &)
+          for i in $(seq 1 60); do
+            curl -fsS -m 2 http://127.0.0.1:19400/api/status >/dev/null 2>&1 && break
+            sleep 1
+          done
+          if ! curl -fsS -m 5 http://127.0.0.1:19400/api/status; then
+            echo "daemon did not start"
+            cat logs/daemon.out || true
+            exit 1
+          fi
+
+          curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
+            -d '{"id":"beta","name":"Cloud beta","cpus":2,"mem_mb":3072,"width":800,"height":600,"renderer":"software"}' \
+            http://127.0.0.1:19400/api/instances || true
+          curl -fsS -m 10 -X POST http://127.0.0.1:19400/api/instances/beta/start
+          echo
+
+          DEADLINE=$(( $(date +%s) + ${BOOT_MINUTES:-45} * 60 ))
+          STATE=starting
+          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+            BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
+            STATE="$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("instance",{}).get("state",""))' 2>/dev/null || true)"
+            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S)"
+            if [ "$STATE" = online ]; then break; fi
+            if [ "$STATE" = error ]; then echo "$BODY"; break; fi
+            sleep 10
+          done
+
+          curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance.json || true
+          cat logs/instance.json || true
+          echo
+          if [ "$STATE" != online ]; then
+            echo "Android did not reach the online state within ${BOOT_MINUTES:-45} minutes."
+            exit 1
+          fi
+
+      - name: Own window check
+        env:
+          DISPLAY: ":99"
+        run: |
+          set -u
+          curl -fsS -m 20 -X POST http://127.0.0.1:19400/api/instances/beta/own-window > logs/own-window.json || true
+          cat logs/own-window.json || true
+          sleep 5
+          xwd -root -display :99 -silent -out logs/screen.xwd || true
+          if [ -s logs/screen.xwd ]; then convert logs/screen.xwd logs/screen.png || true; rm -f logs/screen.xwd; fi
+          ls -l logs
+
+      - name: Stop the instance
+        if: always()
+        env:
+          DISPLAY: ":99"
+        run: |
+          curl -fsS -m 20 -X POST http://127.0.0.1:19400/api/instances/beta/stop || true
+          curl -fsS -m 10 http://127.0.0.1:19400/api/status | head -c 2000 || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-check-logs
+          path: |
+            logs/
+            data/instances/**/*.log
+          if-no-files-found: warn
