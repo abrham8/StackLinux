@@ -32,6 +32,10 @@ For the demo to run at all:
 - An X11 display, or no display at all: without `DISPLAY` the demo starts a
   virtual display with Xvfb (`scripts/start-xvfb.sh`).
 
+The launcher uses Xft and fontconfig for smooth text when their development
+files are installed (`libxft-dev` and `libfontconfig1-dev` on Debian/Ubuntu).
+They are optional: without them, it builds with the core X11 text renderer.
+
 For usable speed:
 
 - `/dev/kvm` readable and writable (KVM CPU acceleration, from the
