@@ -28,7 +28,15 @@ jobs:
         run: bash scripts/install.sh
 
       - name: Start the virtual display
-        run: bash scripts/start-xvfb.sh :99
+        run: |
+          # The userspace script uses a user namespace, which GitHub runners block.
+          # Fall back to the system Xvfb (apt xvfb) when that happens.
+          if ! bash scripts/start-xvfb.sh :99; then
+            echo "start-xvfb.sh failed; trying the system Xvfb"
+            (Xvfb :99 -screen 0 1280x900x24 -nolisten tcp > logs/xvfb-system.log 2>&1 &)
+            sleep 3
+          fi
+          test -S /tmp/.X11-unix/X99 || { echo "no X display on :99"; tail -20 logs/xvfb-system.log 2>/dev/null; exit 1; }
 
       - name: Boot the Android instance
         env:
