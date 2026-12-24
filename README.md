@@ -198,6 +198,7 @@ docker run -d --name redroid --privileged \
 
 - `daemon/` — the `stacklinuxd` daemon and its HTTP API.
 - `launcher/stacklinux-launcher.cpp` — the X11 launcher hub for instances and apps.
+- Launcher design based on AndroidBox by Wolklaw, MIT.
 - `viewer/stacklinux-viewer.cpp` — the X11 host window.
 - `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
 - `scripts/setup.sh` — rootless setup and build.
