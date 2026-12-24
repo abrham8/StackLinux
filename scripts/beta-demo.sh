@@ -60,7 +60,7 @@ RENDERER="${SL_RENDERER:-auto}"
 
 # ---------------------------------------------------------------- daemon
 if ! curl -s -m 2 "$API/api/status" >/dev/null 2>&1; then
-  (STACKLINUXD_BIN="$ROOT/build/stacklinuxd" nohup "$ROOT/bin/stacklinuxd" --port "$PORT" --home "$SL_HOME" >> "$ROOT/logs/daemon.out" 2>&1 &)
+  (STACKLINUXD_BIN="$ROOT/build/stacklinuxd" nohup bash "$ROOT/bin/stacklinuxd" --port "$PORT" --home "$SL_HOME" >> "$ROOT/logs/daemon.out" 2>&1 &)
   for _ in $(seq 1 30); do curl -s -m 2 "$API/api/status" >/dev/null 2>&1 && break; sleep 0.5; done
   curl -s -m 2 "$API/api/status" >/dev/null 2>&1 || { echo "daemon did not start; see logs/daemon.out" >&2; exit 1; }
 fi
