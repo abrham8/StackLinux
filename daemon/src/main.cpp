@@ -133,9 +133,15 @@ static std::string probe_android_backend() {
 }
 
 // ---------------------------------------------------------------- host caps
+// /dev/kvm existing is not enough: the device may exist but not be openable.
+static bool kvm_usable() {
+  if (!exists("/dev/kvm")) return false;
+  return access("/dev/kvm", R_OK | W_OK) == 0;
+}
+
 static json host_caps() {
   json j;
-  j["kvm"] = exists("/dev/kvm");
+  j["kvm"] = kvm_usable();
   j["gpu_render_node"] = exists("/dev/dri/renderD128");
   j["uinput"] = exists("/dev/uinput");
   j["x11"] = getenv("DISPLAY") && *getenv("DISPLAY");
@@ -318,6 +324,7 @@ struct Instance {
   std::string last_error;
   std::string renderer_used;
   bool software_fallback = false, renderer_fallback_attempted = false;
+  bool accel_fallback_attempted = false;
   pid_t qemu_pid = 0;
   int64_t start_ms = 0, boot_ms = 0;
   bool boot_completed = false;
@@ -486,7 +493,9 @@ static void boot_flow(Instance* I) {
     if (mk.exit_code != 0) { setstate("error", "mkfs.ext4 failed: " + trim(mk.err)); I->running = false; return; }
   }
   for (auto f : {"qmp.sock", "serial.sock", "vm.pid"}) unlink((rd + "/" + f).c_str());
-  bool kvm = exists("/dev/kvm");
+  bool kvm = kvm_usable() && !I->accel_fallback_attempted;
+  const char* accel_env = getenv("SL_ACCEL");
+  if (accel_env && *accel_env) kvm = std::string(accel_env) == "kvm";
   bool render = exists("/dev/dri/renderD128");
   std::string accel = kvm ? "kvm" : "tcg";
   const std::string& device_help = qemu_device_help();
@@ -576,11 +585,48 @@ static void boot_flow(Instance* I) {
     boot_flow(I);
     return true;
   };
+  auto retry_with_tcg = [&](const std::string& reason) {
+    if (accel != "kvm" || I->accel_fallback_attempted) return false;
+    logmsg("[" + I->id + "] kvm failed (" + reason + "); retrying with tcg");
+    I->accel_fallback_attempted = true;
+    I->running = false;
+    pid_t pid = I->qemu_pid;
+    if (pid <= 0) {
+      std::string pid_file = read_file(rd + "/vm.pid");
+      pid = (pid_t)atoi(pid_file.c_str());
+    }
+    if (proc_alive(pid)) {
+      kill(pid, SIGKILL);
+      for (int i = 0; i < 20 && proc_alive(pid); ++i) usleep(50000);
+    }
+    if (I->disp_thr.joinable()) I->disp_thr.join();
+    if (I->tick_thr.joinable()) I->tick_thr.join();
+    if (!I->adb.serial.empty()) I->adb.disconnect(I->adb.serial);
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->qemu_pid = 0;
+      I->state = "starting";
+      I->last_error.clear();
+      I->boot_completed = false;
+    }
+    {
+      std::lock_guard<std::mutex> lk(I->frame_mu);
+      I->rgba.clear();
+      I->fw = I->fh = 0;
+      I->fseq = 0;
+    }
+    I->running = true;
+    boot_flow(I);
+    return true;
+  };
   logmsg("[" + I->id + "] starting qemu (" + accel + ", " + gpu + ", " + std::to_string(I->cpus) + " vcpu, " +
          std::to_string(I->mem_mb) + " MB)");
   auto qr = run(argv, 30000);
   if (qr.exit_code != 0) {
     std::string e = trim(qr.err);
+    std::string el = e;
+    for (auto& c : el) c = (char)tolower((unsigned char)c);
+    if (accel == "kvm" && el.find("kvm") != std::string::npos && retry_with_tcg(e)) return;
     if (renderer != "software" && renderer_start_error(e) && retry_with_software(e)) return;
     std::string pid_file = read_file(rd + "/vm.pid");
     pid_t failed_pid = (pid_t)atoi(pid_file.c_str());
@@ -1184,6 +1230,7 @@ static bool start_instance(Instance* I) {
   I->boot_completed = false;
   I->software_fallback = false;
   I->renderer_fallback_attempted = false;
+  I->accel_fallback_attempted = false;
   I->last_error.clear();
   I->start_ms = wall_ms();
   I->boot_ms = 0;
