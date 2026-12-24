@@ -154,6 +154,7 @@ struct Instance {
   std::string id;
   std::string name;
   std::string state;
+  std::string backend = "qemu";
 };
 
 struct App {
@@ -181,11 +182,16 @@ std::vector<Instance> g_instances;
 std::vector<App> g_apps;
 std::string g_apps_attempted_id;
 int g_selected = -1;
+int g_selected_app = -1;
 int g_instance_scroll = 0;
 int g_app_scroll = 0;
 std::string g_name;
+std::string g_search;
 std::string g_status = "Connecting to daemon...";
 bool g_name_focused = false;
+bool g_search_focused = false;
+bool g_own_window_mode = false;
+int g_tab = 0;
 bool g_action_pending = false;
 bool g_action_reported = false;
 
@@ -398,7 +404,8 @@ bool refresh_instances(bool force_apps = false) {
     std::string id = json_string(item.get("id"));
     if (!id.empty()) {
       updated.push_back({id, json_string(item.get("name"), id),
-                         json_string(item.get("state"), "unknown")});
+                         json_string(item.get("state"), "unknown"),
+                         json_string(item.get("backend"), "qemu")});
     }
   }
   g_instances = std::move(updated);
@@ -472,8 +479,7 @@ void action_request(const std::string& method, const std::string& path, const st
 
 void create_instance() {
   if (g_name.empty()) {
-    g_status = "Enter a name for the new instance";
-    return;
+    g_name = "New instance";
   }
   Json result;
   if (request_json("POST", "/api/instances", "{\"name\":\"" + json_escape(g_name) + "\"}", result)) {
@@ -481,6 +487,31 @@ void create_instance() {
     g_status = "Instance created";
     refresh_instances();
   }
+}
+
+void open_selected_app_window() {
+  if (g_selected < 0 || g_selected >= static_cast<int>(g_instances.size())) {
+    g_status = "Select an instance first";
+    return;
+  }
+  const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
+  if (instance.backend != "waydroid") {
+    g_status = "Not supported by this backend (QEMU)";
+    return;
+  }
+  if (!g_own_window_mode) {
+    g_status = "Enable own-window mode in Settings first";
+    return;
+  }
+  if (g_selected_app < 0 || g_selected_app >= static_cast<int>(g_apps.size())) {
+    g_status = "Select an app from the Apps tab first";
+    return;
+  }
+  const std::string id = url_encode(instance.id);
+  const std::string package = g_apps[static_cast<size_t>(g_selected_app)].package;
+  action_request("POST", "/api/instances/" + id + "/launch",
+                 "{\"package\":\"" + json_escape(package) + "\"}",
+                 "Open " + package + " in its own window");
 }
 
 void run_viewer() {
@@ -521,80 +552,188 @@ void text(Display* display, Window window, GC gc, int x, int y, const std::strin
 void button(Display* display, Window window, GC gc, Color foreground, Color border, int x, int y,
             int width, const std::string& label) {
   XSetForeground(display, gc, border.value);
-  XDrawRectangle(display, window, gc, x, y, static_cast<unsigned int>(width), 30);
+  XFillRectangle(display, window, gc, x, y, static_cast<unsigned int>(width), 30);
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, x + 10, y + 20, label, 22);
+  text(display, window, gc, x + 8, y + 20, label, 26);
 }
 
 void draw(Display* display, Window window, GC gc, int width, int height, Color background,
           Color foreground, Color muted, Color accent, Color selected, Color border) {
+  static const Color sidebar = color(display, DefaultScreen(display), "#10131a");
+  static const Color surface = color(display, DefaultScreen(display), "#1c212b");
+  static const Color raised = color(display, DefaultScreen(display), "#262c38");
+  static const Color input = color(display, DefaultScreen(display), "#0d1016");
+  static const Color line = color(display, DefaultScreen(display), "#252b38");
+  static const Color faint = color(display, DefaultScreen(display), "#7f8799");
+  const int left = 230, right = 285, bottom = 64;
+  const int right_x = std::max(left + 350, width - right);
+
   XSetForeground(display, gc, background.value);
   XFillRectangle(display, window, gc, 0, 0, static_cast<unsigned int>(width),
                  static_cast<unsigned int>(height));
+  XSetForeground(display, gc, sidebar.value);
+  XFillRectangle(display, window, gc, 0, 0, left, static_cast<unsigned int>(height));
+  XSetForeground(display, gc, line.value);
+  XDrawLine(display, window, gc, left, 0, left, height - bottom);
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, 22, 32, "StackLinux Launcher", 40);
-  button(display, window, gc, foreground, border, 680, 14, 88, "Refresh");
-  XSetForeground(display, gc, muted.value);
-  text(display, window, gc, 22, 66, "New instance name:", 24);
-  XSetForeground(display, gc, g_name_focused ? accent.value : border.value);
-  XDrawRectangle(display, window, gc, 160, 45, 390, 30);
-  XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, 169, 66, g_name + (g_name_focused ? "_" : ""), 46);
-  button(display, window, gc, foreground, border, 565, 45, 130, "Create instance");
+  text(display, window, gc, 20, 34, "StackLinux", 24);
+  XSetForeground(display, gc, faint.value);
+  text(display, window, gc, 20, 60, "INSTANCES", 14);
 
-  XSetForeground(display, gc, border.value);
-  XDrawLine(display, window, gc, 445, 92, 445, height - 58);
-  XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, 22, 105, "Instances", 20);
-  text(display, window, gc, 470, 105, "Apps", 20);
-  XSetForeground(display, gc, muted.value);
-  const int row_height = 30;
-  const int instance_rows = std::max(0, (height - 240) / row_height);
+  const int row_height = 68;
+  const int list_top = 76;
+  const int instance_rows = std::max(0, (height - bottom - 230) / row_height);
   for (int row = 0; row < instance_rows; ++row) {
     int index = g_instance_scroll + row;
     if (index >= static_cast<int>(g_instances.size())) break;
-    int y = 142 + row * row_height;
+    int y = list_top + row * row_height;
     const Instance& instance = g_instances[static_cast<size_t>(index)];
-    if (index == g_selected) {
-      XSetForeground(display, gc, selected.value);
-      XFillRectangle(display, window, gc, 16, y - 18, 414, 26);
-    }
+    XSetForeground(display, gc, index == g_selected ? selected.value : surface.value);
+    XFillRectangle(display, window, gc, 10, y, left - 20, 58);
+    XSetForeground(display, gc, accent.value);
+    XFillRectangle(display, window, gc, 18, y + 10, 36, 36);
+    XSetForeground(display, gc, sidebar.value);
+    text(display, window, gc, 25, y + 33, "A", 2);
     XSetForeground(display, gc, foreground.value);
-    text(display, window, gc, 24, y, instance.name + " (" + instance.id + ")", 34);
+    text(display, window, gc, 64, y + 23, instance.name, 20);
     XSetForeground(display, gc, muted.value);
-    text(display, window, gc, 330, y, instance.state, 12);
+    text(display, window, gc, 64, y + 44,
+         instance.state == "online" ? "Running - Android" : "Off", 22);
   }
-
-  button(display, window, gc, foreground, border, 20, height - 87, 72, "Start");
-  button(display, window, gc, foreground, border, 104, height - 87, 72, "Stop");
-  button(display, window, gc, foreground, border, 188, height - 87, 132, "Open screen");
-  if (g_selected >= 0 && g_selected < static_cast<int>(g_instances.size())) {
-    const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
-    XSetForeground(display, gc, muted.value);
-    text(display, window, gc, 22, height - 102, "Selected: " + instance.id + " - " + instance.state, 55);
-  }
-
-  const int app_rows = std::max(0, (height - 240) / row_height);
-  for (int row = 0; row < app_rows; ++row) {
-    int index = g_app_scroll + row;
-    if (index >= static_cast<int>(g_apps.size())) break;
-    int y = 137 + row * row_height;
-    XSetForeground(display, gc, foreground.value);
-    text(display, window, gc, 478, y, g_apps[static_cast<size_t>(index)].label, 22);
-    XSetForeground(display, gc, muted.value);
-    text(display, window, gc, 665, y, g_apps[static_cast<size_t>(index)].package, 26);
-  }
+  const int nav_y = std::max(list_top + instance_rows * row_height + 12, height - bottom - 158);
+  XSetForeground(display, gc, g_tab == 3 ? accent.value : muted.value);
+  text(display, window, gc, 20, nav_y, "All instances", 22);
   XSetForeground(display, gc, muted.value);
-  text(display, window, gc, 470, height - 88, "Click an app to launch it; use the wheel to scroll", 54);
-  XSetForeground(display, gc, border.value);
-  XDrawLine(display, window, gc, 16, height - 50, width - 16, height - 50);
+  text(display, window, gc, 20, nav_y + 30, "Game list", 22);
+  XSetForeground(display, gc, input.value);
+  XFillRectangle(display, window, gc, 12, height - bottom - 72, left - 24, 34);
+  XSetForeground(display, gc, g_search_focused ? accent.value : faint.value);
+  text(display, window, gc, 20, height - bottom - 50,
+       g_search.empty() ? "Search everything - Ctrl+K" : g_search, 28);
+  button(display, window, gc, foreground, raised, 12, height - bottom - 30, 66, "Start");
+  button(display, window, gc, foreground, raised, 86, height - bottom - 30, 66, "Stop");
+
+  const Instance* instance = g_selected >= 0 && g_selected < static_cast<int>(g_instances.size())
+                                 ? &g_instances[static_cast<size_t>(g_selected)] : nullptr;
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, 22, height - 25, g_status, 115);
+  text(display, window, gc, left + 26, 34, instance ? instance->name : "Welcome to StackLinux", 34);
+  XSetForeground(display, gc, muted.value);
+  std::string package = g_selected_app >= 0 && g_selected_app < static_cast<int>(g_apps.size())
+                            ? g_apps[static_cast<size_t>(g_selected_app)].package
+                            : (instance ? "Select an app to get started" : "Choose an instance to continue");
+  text(display, window, gc, left + 26, 58, package, 46);
+  button(display, window, gc, foreground, raised, right_x - 196, 18, 92, "New instance");
+  button(display, window, gc, foreground, raised, right_x - 92, 18, 82, "Refresh");
+
+  const char* tabs[] = {"Screen", "Game controls", "Macros", "Apps", "Settings"};
+  int tab_width = std::max(90, (right_x - left - 40) / 5);
+  XSetForeground(display, gc, line.value);
+  XDrawLine(display, window, gc, left + 20, 95, right_x - 16, 95);
+  for (int i = 0; i < 5; ++i) {
+    int x = left + 24 + i * tab_width;
+    XSetForeground(display, gc, i == g_tab ? accent.value : muted.value);
+    text(display, window, gc, x, 84, tabs[i], 20);
+    if (i == g_tab) XFillRectangle(display, window, gc, x, 92, 62, 3);
+  }
+
+  if (g_tab == 3) {
+    XSetForeground(display, gc, muted.value);
+    text(display, window, gc, left + 28, 126, "Installed apps", 24);
+    int app_rows = std::max(0, (height - bottom - 158) / 52);
+    for (int row = 0; row < app_rows; ++row) {
+      int index = g_app_scroll + row;
+      if (index >= static_cast<int>(g_apps.size())) break;
+      int y = 140 + row * 52;
+      XSetForeground(display, gc, index == g_selected_app ? selected.value : surface.value);
+      XFillRectangle(display, window, gc, left + 24, y, right_x - left - 48, 44);
+      XSetForeground(display, gc, foreground.value);
+      text(display, window, gc, left + 38, y + 19, g_apps[index].label, 32);
+      XSetForeground(display, gc, muted.value);
+      text(display, window, gc, left + 38, y + 37, g_apps[index].package, 48);
+    }
+  } else if (g_tab == 4) {
+    XSetForeground(display, gc, surface.value);
+    XFillRectangle(display, window, gc, left + 24, 126, right_x - left - 48, 112);
+    XSetForeground(display, gc, foreground.value);
+    text(display, window, gc, left + 40, 154, "App window behavior", 28);
+    XSetForeground(display, gc, muted.value);
+    text(display, window, gc, left + 40, 178, "Open apps in their own windows", 34);
+    button(display, window, gc, foreground, raised, left + 40, 190, 188,
+           g_own_window_mode ? "Own-window apps: On" : "Own-window apps: Off");
+    XSetForeground(display, gc, faint.value);
+    text(display, window, gc, left + 40, 262,
+         instance && instance->backend == "waydroid" ? "Waydroid supports app windows." :
+                                                       "QEMU shows one shared Android screen.", 48);
+  } else {
+    int phone_w = std::min(280, right_x - left - 130);
+    int phone_h = std::min(440, height - bottom - 190);
+    int phone_x = left + (right_x - left - phone_w) / 2;
+    int phone_y = 132 + std::max(0, (height - bottom - 190 - phone_h) / 2);
+    XSetForeground(display, gc, raised.value);
+    XFillRectangle(display, window, gc, phone_x - 8, phone_y - 8,
+                   static_cast<unsigned int>(phone_w + 16), static_cast<unsigned int>(phone_h + 16));
+    XSetForeground(display, gc, input.value);
+    XFillRectangle(display, window, gc, phone_x, phone_y,
+                   static_cast<unsigned int>(phone_w), static_cast<unsigned int>(phone_h));
+    XSetForeground(display, gc, faint.value);
+    text(display, window, gc, phone_x + 24, phone_y + phone_h / 2,
+         instance && instance->state == "online" ? "Android screen preview" : "Start an instance to view", 34);
+    if (g_tab == 1) {
+      XSetForeground(display, gc, accent.value);
+      text(display, window, gc, phone_x + 22, phone_y + 32, "Add control     Clear     Done", 32);
+      XSetForeground(display, gc, muted.value);
+      text(display, window, gc, phone_x + 24, phone_y + phone_h - 30, "WASD      Space      LMB      RMB", 36);
+    }
+  }
+
+  const int card_x = right_x + 12, card_w = std::max(180, width - card_x - 12);
+  XSetForeground(display, gc, surface.value);
+  XFillRectangle(display, window, gc, card_x, 20, card_w, 210);
+  XSetForeground(display, gc, foreground.value);
+  text(display, window, gc, card_x + 14, 44, "Saved states", 20);
+  XSetForeground(display, gc, muted.value);
+  text(display, window, gc, card_x + 14, 72, "No saved states yet", 24);
+  button(display, window, gc, foreground, raised, card_x + 12, 88, 52, "Load");
+  button(display, window, gc, foreground, raised, card_x + 72, 88, 62, "Delete");
+  button(display, window, gc, sidebar, accent, card_x + 12, 126, std::max(140, card_w - 24), "Save current state");
+  XSetForeground(display, gc, surface.value);
+  XFillRectangle(display, window, gc, card_x, 244, card_w, 76);
+  XSetForeground(display, window, gc, foreground.value);
+  text(display, window, gc, card_x + 14, 270, "Automation", 22);
+  XSetForeground(display, window, gc, muted.value);
+  text(display, window, gc, card_x + 14, 296, "No automation running", 24);
+  XSetForeground(display, gc, surface.value);
+  XFillRectangle(display, window, gc, card_x, 332, card_w, 76);
+  XSetForeground(display, window, gc, foreground.value);
+  text(display, window, gc, card_x + 14, 358, "Network", 22);
+  XSetForeground(display, window, gc, muted.value);
+  text(display, window, gc, card_x + 14, 384, "Instance network status", 24);
+  XSetForeground(display, window, gc, surface.value);
+  XFillRectangle(display, window, gc, card_x, 420, card_w, 102);
+  XSetForeground(display, window, gc, foreground.value);
+  text(display, window, gc, card_x + 14, 446, "Macros", 22);
+  XSetForeground(display, window, gc, muted.value);
+  text(display, window, gc, card_x + 14, 474, "Record a sequence in the viewer.", 34);
+  XSetForeground(display, window, gc, line.value);
+  XDrawLine(display, window, gc, 0, height - bottom, width, height - bottom);
+  const char* tools[] = {"Back", "Home", "Recent", "Rotate", "Full", "Popout", "Controls", "Keys", "Macro", "Camera", "Record", "Info", "Own window"};
+  const int tool_start = left + 6, tool_width = std::max(56, (width - tool_start) / 13);
+  for (int i = 0; i < 13; ++i) {
+    int x = tool_start + i * tool_width;
+    if (x + 50 >= width) break;
+    XSetForeground(display, gc, i == 12 ? accent.value : muted.value);
+    text(display, window, gc, x + 3, height - 28, tools[i], 12);
+  }
+  XSetForeground(display, gc, faint.value);
+  text(display, window, gc, 12, height - 10, "Launcher design based on AndroidBox by Wolklaw, MIT", 60);
+  XSetForeground(display, gc, g_status.find("not supported") != std::string::npos ? accent.value : muted.value);
+  text(display, window, gc, left + 24, height - bottom - 12, g_status, 120);
 }
 
 void select_instance(int index) {
   if (index < 0 || index >= static_cast<int>(g_instances.size())) return;
   g_selected = index;
+  g_own_window_mode = false;
   g_app_scroll = 0;
   g_action_reported = false;
   load_apps(true);
@@ -673,7 +812,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   int screen = DefaultScreen(display);
-  Window window = XCreateSimpleWindow(display, RootWindow(display, screen), 20, 20, 900, 600, 1,
+  Window window = XCreateSimpleWindow(display, RootWindow(display, screen), 20, 20, 1280, 800, 1,
                                       BlackPixel(display, screen), BlackPixel(display, screen));
   XStoreName(display, window, "StackLinux Launcher");
   Atom wm_delete = XInternAtom(display, "WM_DELETE_WINDOW", False);
@@ -681,16 +820,16 @@ int main(int argc, char** argv) {
   XSelectInput(display, window, ExposureMask | ButtonPressMask | KeyPressMask | StructureNotifyMask);
   XMapWindow(display, window);
   GC gc = XCreateGC(display, window, 0, nullptr);
-  Color background = color(display, screen, "#171b24");
-  Color foreground = color(display, screen, "#e7eaf0");
-  Color muted = color(display, screen, "#9aa4b2");
-  Color accent = color(display, screen, "#66aaff");
-  Color selected = color(display, screen, "#293b55");
-  Color border = color(display, screen, "#526174");
+  Color background = color(display, screen, "#151921");
+  Color foreground = color(display, screen, "#e6e9f0");
+  Color muted = color(display, screen, "#a7aebd");
+  Color accent = color(display, screen, "#3ddc84");
+  Color selected = color(display, screen, "#2a3142");
+  Color border = color(display, screen, "#262c38");
 
   XFlush(display);
   refresh_instances();
-  int width = 900, height = 600;
+  int width = 1280, height = 800;
   bool running = true;
   bool dirty = true;
   unsigned int last_refresh = 0;
@@ -706,17 +845,29 @@ int main(int argc, char** argv) {
         dirty = true;
       } else if (event.type == Expose) {
         dirty = true;
-      } else if (event.type == KeyPress && g_name_focused) {
+      } else if (event.type == KeyPress) {
         char chars[16] = {};
         KeySym key = NoSymbol;
         int count = XLookupString(&event.xkey, chars, sizeof(chars), &key, nullptr);
-        if (key == XK_Return || key == XK_KP_Enter) {
+        if ((event.xkey.state & ControlMask) && key == XK_k) {
+          g_search_focused = true;
+        } else if (g_search_focused && (key == XK_Return || key == XK_KP_Enter)) {
+          g_search_focused = false;
+        } else if (g_search_focused && key == XK_BackSpace) {
+          if (!g_search.empty()) g_search.pop_back();
+        } else if (g_search_focused && key == XK_Escape) {
+          g_search_focused = false;
+        } else if (g_search_focused && count > 0 && g_search.size() < 60) {
+          for (int i = 0; i < count && g_search.size() < 60; ++i) {
+            if (std::isprint(static_cast<unsigned char>(chars[i]))) g_search += chars[i];
+          }
+        } else if (g_name_focused && (key == XK_Return || key == XK_KP_Enter)) {
           create_instance();
-        } else if (key == XK_BackSpace) {
+        } else if (g_name_focused && key == XK_BackSpace) {
           if (!g_name.empty()) g_name.pop_back();
-        } else if (key == XK_Escape) {
+        } else if (g_name_focused && key == XK_Escape) {
           g_name_focused = false;
-        } else if (count > 0 && g_name.size() < 60) {
+        } else if (g_name_focused && count > 0 && g_name.size() < 60) {
           for (int i = 0; i < count && g_name.size() < 60; ++i) {
             if (std::isprint(static_cast<unsigned char>(chars[i]))) g_name += chars[i];
           }
@@ -724,51 +875,71 @@ int main(int argc, char** argv) {
         dirty = true;
       } else if (event.type == ButtonPress) {
         int x = event.xbutton.x, y = event.xbutton.y;
+        const int left = 230, right = 285, bottom = 64;
+        const int right_x = std::max(left + 350, width - right);
         if (event.xbutton.button == Button4 || event.xbutton.button == Button5) {
           int delta = event.xbutton.button == Button4 ? -1 : 1;
-          if (x < 445) {
-            int max_scroll = std::max(0, static_cast<int>(g_instances.size()) - std::max(0, (height - 240) / 30));
+          if (x < left) {
+            int max_scroll = std::max(0, static_cast<int>(g_instances.size()) -
+                                             std::max(0, (height - bottom - 230) / 68));
             g_instance_scroll = std::max(0, std::min(max_scroll, g_instance_scroll + delta));
           } else {
-            int max_scroll = std::max(0, static_cast<int>(g_apps.size()) - std::max(0, (height - 240) / 30));
+            int max_scroll = std::max(0, static_cast<int>(g_apps.size()) -
+                                             std::max(0, (height - bottom - 158) / 52));
             g_app_scroll = std::max(0, std::min(max_scroll, g_app_scroll + delta));
           }
-        } else if (y >= 45 && y <= 76 && x >= 160 && x <= 550) {
-          g_name_focused = true;
-        } else if (y >= 45 && y <= 76 && x >= 565 && x <= 695) {
+        } else if (y >= 18 && y <= 48 && x >= right_x - 196 && x < right_x - 104) {
           create_instance();
-        } else if (y >= 14 && y <= 44 && x >= 680 && x <= 768) {
+        } else if (y >= 18 && y <= 48 && x >= right_x - 92 && x < right_x - 10) {
           refresh_instances(true);
-        } else if (y >= height - 87 && y <= height - 57 && x >= 20 && x <= 92 &&
-                   g_selected >= 0) {
+        } else if (y >= height - bottom - 30 && y <= height - bottom &&
+                   x >= 12 && x <= 78 && g_selected >= 0) {
           std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
           action_request("POST", "/api/instances/" + id + "/start", "{}", "Start");
-        } else if (y >= height - 87 && y <= height - 57 && x >= 104 && x <= 176 &&
-                   g_selected >= 0) {
+        } else if (y >= height - bottom - 30 && y <= height - bottom &&
+                   x >= 86 && x <= 152 && g_selected >= 0) {
           std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
           action_request("POST", "/api/instances/" + id + "/stop", "{}", "Stop");
-        } else if (y >= height - 87 && y <= height - 57 && x >= 188 && x <= 320) {
-          run_viewer();
-        } else if (y >= 124) {
-          if (x < 445) {
-            int rows = std::max(0, (height - 240) / 30);
-            if (y < 124 + rows * 30) {
-              int index = g_instance_scroll + (y - 124) / 30;
-              select_instance(index);
-            }
+        } else if (y >= height - bottom && x >= left) {
+          const int tool_start = left + 6, tool_width = std::max(56, (width - tool_start) / 13);
+          int tool = (x - tool_start) / tool_width;
+          if (tool == 5) run_viewer();
+          else if (tool == 12) open_selected_app_window();
+        } else if (x < left && y >= 76 && y < height - bottom - 158) {
+          int index = g_instance_scroll + (y - 76) / 68;
+          select_instance(index);
+        } else if (y >= 68 && y <= 100 && x >= left && x < right_x) {
+          int tab_width = std::max(90, (right_x - left - 40) / 5);
+          g_tab = std::max(0, std::min(4, (x - left - 24) / tab_width));
+        } else if (g_tab == 4 && y >= 190 && y <= 220 && x >= left + 40 &&
+                   x <= left + 200 && g_selected >= 0) {
+          const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
+          if (instance.backend != "waydroid") {
+            g_status = "Not supported by this backend (QEMU)";
+          } else if (!g_own_window_mode) {
+            g_own_window_mode = true;
+            std::string id = url_encode(instance.id);
+            action_request("POST", "/api/instances/" + id + "/freeform", "{}", "Enable own-window apps");
           } else {
-            int rows = std::max(0, (height - 240) / 30);
-            int index = g_app_scroll + (y - 124) / 30;
-            if (y < 124 + rows * 30 && index >= 0 &&
-                index < static_cast<int>(g_apps.size()) && g_selected >= 0) {
-              const std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
-              const std::string package = g_apps[static_cast<size_t>(index)].package;
-              action_request("POST", "/api/instances/" + id + "/launch",
-                             "{\"package\":\"" + json_escape(package) + "\"}", "Launch " + package);
-            }
+            g_own_window_mode = false;
+            g_status = "Own-window app launch disabled in launcher";
+          }
+        } else if (g_tab == 3 && y >= 140 && x >= left + 24 && x < right_x - 24) {
+          int index = g_app_scroll + (y - 140) / 52;
+          if (index >= 0 && index < static_cast<int>(g_apps.size()) && g_selected >= 0) {
+            g_selected_app = index;
+            const std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
+            const std::string package = g_apps[static_cast<size_t>(index)].package;
+            action_request("POST", "/api/instances/" + id + "/launch",
+                           "{\"package\":\"" + json_escape(package) + "\"}", "Launch " + package);
           }
         } else {
           g_name_focused = false;
+          if (!(x >= 12 && x < left && y >= height - bottom - 72 && y < height - bottom - 38)) {
+            g_search_focused = false;
+          } else {
+            g_search_focused = true;
+          }
         }
         dirty = true;
       }
