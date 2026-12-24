@@ -32,9 +32,20 @@ struct Adb {
     if (ok) *ok = (!r.timed_out && r.exit_code == 0);
     return r.out;
   }
-  bool push(const std::string& local, const std::string& remote, int timeout_ms = 60000) const {
+  bool push(const std::string& local, const std::string& remote, int timeout_ms = 60000,
+            std::string* error = nullptr) const {
     auto r = run({"push", local, remote}, timeout_ms);
-    return r.exit_code == 0 && !r.timed_out;
+    const bool ok = r.exit_code == 0 && !r.timed_out;
+    if (!ok && error) {
+      std::string detail = trim(r.out);
+      std::string more = trim(r.err);
+      if (!more.empty()) detail += (detail.empty() ? "" : " ") + more;
+      if (r.timed_out) detail += (detail.empty() ? "" : " ") + std::string("timed out after ") +
+                                  std::to_string(timeout_ms / 1000) + "s";
+      if (detail.empty()) detail = "exit " + std::to_string(r.exit_code);
+      *error = detail;
+    }
+    return ok;
   }
   bool pull(const std::string& remote, const std::string& local, int timeout_ms = 120000) const {
     auto r = run({"pull", remote, local}, timeout_ms);
