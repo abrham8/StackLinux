@@ -290,7 +290,7 @@ bool request_json(const std::string& method, const std::string& path, const std:
                   Json& result) {
   HttpResponse response;
   if (!http_request(method, path, body, response)) {
-    g_status = "Daemon not reachable at " + g_host + ":" + std::to_string(g_port);
+    g_status = "Daemon not running at " + g_host + ":" + std::to_string(g_port);
     return false;
   }
   try {
@@ -347,7 +347,7 @@ void load_apps(bool force = false) {
     bool success = false;
     const std::string path = "/api/instances/" + url_encode(id) + "/apps";
     if (!http_request("GET", path, "", response, 60, host, port)) {
-      error = "Daemon not reachable at " + host + ":" + std::to_string(port);
+      error = "Daemon not running at " + host + ":" + std::to_string(port);
     } else if (response.status < 200 || response.status >= 300) {
       try {
         Json parsed = JsonParser(response.body).parse();
@@ -453,7 +453,7 @@ void action_request(const std::string& method, const std::string& path, const st
     HttpResponse response;
     Json result;
     if (!http_request(method, path, body, response, 600, host, port)) {
-      message = "Daemon not reachable at " + host + ":" + std::to_string(port);
+      message = "Daemon not running at " + host + ":" + std::to_string(port);
     } else {
       try {
         result = JsonParser(response.body).parse();
@@ -484,6 +484,7 @@ void create_instance() {
   Json result;
   if (request_json("POST", "/api/instances", "{\"name\":\"" + json_escape(g_name) + "\"}", result)) {
     g_name.clear();
+    g_name_focused = false;
     g_status = "Instance created";
     refresh_instances();
   }
@@ -558,7 +559,7 @@ void button(Display* display, Window window, GC gc, Color foreground, Color bord
 }
 
 void draw(Display* display, Window window, GC gc, int width, int height, Color background,
-          Color foreground, Color muted, Color accent, Color selected, Color border) {
+          Color foreground, Color muted, Color accent, Color selected) {
   static const Color sidebar = color(display, DefaultScreen(display), "#10131a");
   static const Color surface = color(display, DefaultScreen(display), "#1c212b");
   static const Color raised = color(display, DefaultScreen(display), "#262c38");
@@ -616,7 +617,9 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   const Instance* instance = g_selected >= 0 && g_selected < static_cast<int>(g_instances.size())
                                  ? &g_instances[static_cast<size_t>(g_selected)] : nullptr;
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, left + 26, 34, instance ? instance->name : "Welcome to StackLinux", 34);
+  text(display, window, gc, left + 26, 34,
+       g_name_focused ? "New instance: " + g_name + "_" :
+                        (instance ? instance->name : "Welcome to StackLinux"), 52);
   XSetForeground(display, gc, muted.value);
   std::string package = g_selected_app >= 0 && g_selected_app < static_cast<int>(g_apps.size())
                             ? g_apps[static_cast<size_t>(g_selected_app)].package
@@ -698,23 +701,23 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   button(display, window, gc, sidebar, accent, card_x + 12, 126, std::max(140, card_w - 24), "Save current state");
   XSetForeground(display, gc, surface.value);
   XFillRectangle(display, window, gc, card_x, 244, card_w, 76);
-  XSetForeground(display, window, gc, foreground.value);
+  XSetForeground(display, gc, foreground.value);
   text(display, window, gc, card_x + 14, 270, "Automation", 22);
-  XSetForeground(display, window, gc, muted.value);
+  XSetForeground(display, gc, muted.value);
   text(display, window, gc, card_x + 14, 296, "No automation running", 24);
   XSetForeground(display, gc, surface.value);
   XFillRectangle(display, window, gc, card_x, 332, card_w, 76);
-  XSetForeground(display, window, gc, foreground.value);
+  XSetForeground(display, gc, foreground.value);
   text(display, window, gc, card_x + 14, 358, "Network", 22);
-  XSetForeground(display, window, gc, muted.value);
+  XSetForeground(display, gc, muted.value);
   text(display, window, gc, card_x + 14, 384, "Instance network status", 24);
-  XSetForeground(display, window, gc, surface.value);
+  XSetForeground(display, gc, surface.value);
   XFillRectangle(display, window, gc, card_x, 420, card_w, 102);
-  XSetForeground(display, window, gc, foreground.value);
+  XSetForeground(display, gc, foreground.value);
   text(display, window, gc, card_x + 14, 446, "Macros", 22);
-  XSetForeground(display, window, gc, muted.value);
+  XSetForeground(display, gc, muted.value);
   text(display, window, gc, card_x + 14, 474, "Record a sequence in the viewer.", 34);
-  XSetForeground(display, window, gc, line.value);
+  XSetForeground(display, gc, line.value);
   XDrawLine(display, window, gc, 0, height - bottom, width, height - bottom);
   const char* tools[] = {"Back", "Home", "Recent", "Rotate", "Full", "Popout", "Controls", "Keys", "Macro", "Camera", "Record", "Info", "Own window"};
   const int tool_start = left + 6, tool_width = std::max(56, (width - tool_start) / 13);
@@ -825,7 +828,6 @@ int main(int argc, char** argv) {
   Color muted = color(display, screen, "#a7aebd");
   Color accent = color(display, screen, "#3ddc84");
   Color selected = color(display, screen, "#2a3142");
-  Color border = color(display, screen, "#262c38");
 
   XFlush(display);
   refresh_instances();
@@ -889,7 +891,8 @@ int main(int argc, char** argv) {
             g_app_scroll = std::max(0, std::min(max_scroll, g_app_scroll + delta));
           }
         } else if (y >= 18 && y <= 48 && x >= right_x - 196 && x < right_x - 104) {
-          create_instance();
+          g_name.clear();
+          g_name_focused = true;
         } else if (y >= 18 && y <= 48 && x >= right_x - 92 && x < right_x - 10) {
           refresh_instances(true);
         } else if (y >= height - bottom - 30 && y <= height - bottom &&
@@ -912,7 +915,7 @@ int main(int argc, char** argv) {
           int tab_width = std::max(90, (right_x - left - 40) / 5);
           g_tab = std::max(0, std::min(4, (x - left - 24) / tab_width));
         } else if (g_tab == 4 && y >= 190 && y <= 220 && x >= left + 40 &&
-                   x <= left + 200 && g_selected >= 0) {
+                 x <= left + 228 && g_selected >= 0) {
           const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
           if (instance.backend != "waydroid") {
             g_status = "Not supported by this backend (QEMU)";
@@ -959,7 +962,7 @@ int main(int argc, char** argv) {
       dirty = true;
     }
     if (dirty) {
-      draw(display, window, gc, width, height, background, foreground, muted, accent, selected, border);
+      draw(display, window, gc, width, height, background, foreground, muted, accent, selected);
       XFlush(display);
       dirty = false;
     }
