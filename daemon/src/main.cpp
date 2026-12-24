@@ -623,7 +623,6 @@ static void display_flow(Instance* I) {
     } else {
       usleep(700 * 1000);
     }
-    usleep(30 * 1000);
   }
 }
 
