@@ -118,6 +118,14 @@ for t in 7z mksquashfs python3; do
   note "Fix: install p7zip-full, squashfs-tools and python3."
 done
 
+# ---------------------------------------------------------------- display stream
+if have ffmpeg; then
+  line OK "ffmpeg present (real-time scrcpy H.264 stream decode)"
+else
+  line WARN "ffmpeg missing, display uses the slower screencap fallback (about 10 fps at 800x600)"
+  note "Fix: install ffmpeg (no libavcodec headers are needed; the daemon falls back cleanly)."
+fi
+
 # ---------------------------------------------------------------- disk
 avail_kb=$(df -Pk "${SL_ROOT:-.}" 2>/dev/null | awk 'NR==2 {print $4}')
 avail_gb=$(( ${avail_kb:-0} / 1024 / 1024 ))
