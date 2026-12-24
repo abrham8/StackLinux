@@ -16,7 +16,16 @@ if [ -S "/tmp/.X11-unix/X$NUM" ]; then
 fi
 mkdir -p "$ROOT/data/xbin" "$ROOT/data/xkbtmp/xkb"
 cp -f "$(command -v dash || echo /bin/sh)" "$ROOT/data/xbin/sh"
-cp -f "$STACKLINUX_SYS/usr/bin/xkbcomp" "$ROOT/data/xbin/xkbcomp"
+if [ ! -x "$ROOT/data/xbin/xkbcomp" ]; then
+  if [ -x "$STACKLINUX_SYS/usr/bin/xkbcomp" ]; then
+    cp -fL "$STACKLINUX_SYS/usr/bin/xkbcomp" "$ROOT/data/xbin/xkbcomp"
+  elif command -v xkbcomp >/dev/null 2>&1; then
+    cp -fL "$(command -v xkbcomp)" "$ROOT/data/xbin/xkbcomp"
+  else
+    echo "xkbcomp not found; run bash scripts/setup.sh again, or install x11-xkb-utils." >&2
+    exit 1
+  fi
+fi
 [ -x /tmp/slmount ] || { cp "$(command -v mount)" /tmp/slmount && chmod +x /tmp/slmount; }
 unshare -Ur -m sh -c '
   /tmp/slmount --bind "'"$STACKLINUX_SYS"'/usr/share" /usr/share &&
