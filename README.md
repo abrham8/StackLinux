@@ -43,6 +43,20 @@ For usable speed:
 
 Setup needs no root and puts everything in `.toolchain/` and `data/`.
 
+## Check your machine first
+
+`scripts/check-host.sh` prints one line per thing StackLinux needs (KVM, GPU,
+X11, build tools, disk, binder, lxc, waydroid) and says which mode this host
+can run. It changes nothing.
+
+```sh
+bash scripts/check-host.sh           # full report
+bash scripts/check-host.sh --quiet   # only the problems and the verdict
+```
+
+It exits 0 when the QEMU demo can start and 1 when something must be fixed
+first, so a setup script can call it before doing any work.
+
 ## Setup
 
 The scripts in this repo have no executable bit set in git, so run them
@@ -185,6 +199,7 @@ docker run -d --name redroid --privileged \
 - `daemon/` — the `stacklinuxd` daemon and its HTTP API.
 - `launcher/stacklinux-launcher.cpp` — the X11 launcher hub for instances and apps.
 - `viewer/stacklinux-viewer.cpp` — the X11 host window.
+- `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
 - `scripts/start-xvfb.sh` — starts a virtual X display when there is no desktop.
