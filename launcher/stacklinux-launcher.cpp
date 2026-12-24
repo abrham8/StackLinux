@@ -1373,15 +1373,21 @@ int main(int argc, char** argv) {
                    x >= 130 && x <= 236 && g_selected >= 0) {
           std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
           action_request("POST", "/api/instances/" + id + "/stop", "{}", "Stop");
-        } else if (y >= height - 100 && y < height - 16) {
+        } else if (y >= height - 88 && y < height - 24) {
           const int tool_start = left + 20;
           const int own_x = width - 158;
           const int tool_width = std::max(56, (own_x - tool_start - 12) / 9);
-          if (x >= own_x && x <= own_x + 142) {
+          if (x >= own_x && x < own_x + 142 &&
+              y >= height - 76 && y < height - 36) {
             open_selected_app_window();
-          } else if (x >= tool_start && x < own_x - 8) {
+          } else if (y >= height - 84 && y < height - 29 &&
+                     x >= tool_start && x < own_x - 8) {
             const int tool = (x - tool_start) / tool_width;
-            if (tool == 5) run_viewer();
+            const int tool_x = tool_start + tool * tool_width;
+            if (tool >= 0 && tool < 9 && x < tool_x + tool_width - 4 &&
+                tool_x + tool_width <= own_x - 8 && tool == 5) {
+              run_viewer();
+            }
           }
         } else if (x < left && y >= 94 && y < 94 + visible_rows * 74) {
           const int row = (y - 94) / 74;
@@ -1400,8 +1406,8 @@ int main(int argc, char** argv) {
           g_tab = 3;
           g_show_instances = false;
           g_app_scroll = 0;
-        } else if (x >= right_x + 32 && x <= right_x + 124 &&
-                   y >= 526 + 92 && y <= 526 + 126) {
+        } else if (x >= right_x + 32 && x < right_x + 124 &&
+                   y >= 526 + 92 && y < 526 + 126) {
           g_tab = 2;
           g_show_instances = false;
         } else if (y >= 140 && y <= 184 && x >= main_x && x < right_x - 16) {
@@ -1422,8 +1428,12 @@ int main(int argc, char** argv) {
             g_status = "Own-window app launch disabled in launcher";
           }
         } else if (g_tab == 3 && y >= content_y + 34 && x >= main_x && x < right_x - 16) {
-          const int index = g_app_scroll + (y - content_y - 34) / 54;
-          if (index >= 0 && index < static_cast<int>(g_apps.size()) && g_selected >= 0) {
+          const int row = (y - content_y - 34) / 54;
+          const int app_rows = std::max(0, (height - bottom - content_y - 40) / 54);
+          const int row_y = content_y + 34 + row * 54;
+          const int index = g_app_scroll + row;
+          if (row >= 0 && row < app_rows && y < row_y + 48 &&
+              index >= 0 && index < static_cast<int>(g_apps.size()) && g_selected >= 0) {
             g_selected_app = index;
             const std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
             const std::string package = g_apps[static_cast<size_t>(index)].package;
