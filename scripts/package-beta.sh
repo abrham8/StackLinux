@@ -41,8 +41,18 @@ if [ "$DO_BUILD" -eq 1 ]; then
   say "build daemon"
   make -C "$ROOT/daemon" >/dev/null
   say "build viewer"
-  g++ -std=c++17 -O2 -o "$BUILD/stacklinux-viewer" \
-    "$ROOT/viewer/stacklinux-viewer.cpp" -lX11 -pthread
+  X11_VIEW_CFLAGS=""
+  X11_VIEW_LDFLAGS=""
+  X11_VIEW_XEXT=""
+  if [ -f "$ROOT/.toolchain/sys/usr/include/X11/extensions/XShm.h" ]; then
+    X11_VIEW_CFLAGS="-I$ROOT/.toolchain/sys/usr/include"
+    X11_VIEW_LDFLAGS="-L$ROOT/.toolchain/sys/usr/lib/x86_64-linux-gnu"
+    X11_VIEW_XEXT="-lXext"
+  elif [ -f /usr/include/X11/extensions/XShm.h ]; then
+    X11_VIEW_XEXT="-lXext"
+  fi
+  g++ -std=c++17 -O2 $X11_VIEW_CFLAGS -o "$BUILD/stacklinux-viewer" \
+    "$ROOT/viewer/stacklinux-viewer.cpp" $X11_VIEW_LDFLAGS -lX11 $X11_VIEW_XEXT -pthread
   say "build launcher"
   make -C "$ROOT/launcher" >/dev/null
 fi

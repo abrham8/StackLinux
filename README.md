@@ -12,9 +12,22 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 - Android 9 (Android-x86 9.0-r2, x86_64, API 28) boots in QEMU.
 - One Android app can be launched and shown in one host window
   (`build/stacklinux-viewer`, an X11 window).
-- The host window mirrors the Android screen, like scrcpy. Frames are
-  captured with `adb exec-out screencap` and served by the daemon; keyboard,
-  mouse and touch input go through a scrcpy server control channel.
+- The host window mirrors the Android screen, like scrcpy. The daemon
+  receives the scrcpy H.264 video stream and decodes it in real time with the
+  host `ffmpeg` program (raw RGBA frames over pipes, no disk writes). If the
+  stream cannot start, or `ffmpeg` is missing, it falls back automatically to
+  `adb exec-out screencap`. Keyboard, mouse and touch input go through the
+  scrcpy control connection. Pick the path with `SL_DISPLAY=stream|screencap`;
+  `/api/status` and instance summaries report the active `display_path`.
+- The daemon also publishes each frame in a POSIX shared-memory ring (two
+  slots, header with magic, version, size and sequence number, named per port
+  and instance). The viewer mmaps it and renders each new frame as fast as the
+  pipeline produces it, with no HTTP poll gate. It blits with XShm
+  (`XShmPutImage`) when MIT-SHM is available, otherwise with `XPutImage`. It
+  scales only when the window size differs from the frame size. If shared
+  memory or XShm is unavailable, the viewer falls back to the HTTP `/frame`
+  endpoint. The window title shows the visible fps and transport (`shm` or
+  `http`).
 - Key mapping works: host keys map to taps, swipes, D-pad, mouse-look
   aiming, skillshots, macros and gamepad buttons.
 - Click **Keymap** (or press F2) in the running viewer to add, move, resize and bind controls; profiles are saved per package in `~/.config/stacklinux/keymaps/`.
@@ -35,6 +48,17 @@ For the demo to run at all:
 The launcher uses Xft and fontconfig for smooth text when their development
 files are installed (`libxft-dev` and `libfontconfig1-dev` on Debian/Ubuntu).
 They are optional: without them, it builds with the core X11 text renderer.
+
+The `ffmpeg` command (package `ffmpeg` on Debian/Ubuntu) is optional and only
+needed at run time for the fast display stream (about 80 fps at 800x600 on
+this laptop, against about 10 fps for screencap). The build needs no
+libavcodec headers. Without `ffmpeg` the daemon logs the reason and uses the
+screencap fallback.
+
+The X11 viewer uses MIT-SHM (`libXext`/`libXext-dev`, header
+`X11/extensions/XShm.h`) when present for faster blits. The build scripts use
+the bundled toolchain copy when available; without the header the viewer
+still builds and uses `XPutImage`.
 
 For usable speed:
 
@@ -96,10 +120,12 @@ bash scripts/beta-demo.sh <package-name>
 
 The `--port` flag wins over `SL_PORT`.
 
-Environment variables: `SL_PORT` (default `19400`), `SL_DISPLAY` (default
-`:99`), `SL_CPUS`, `SL_MEM` (MB), `SL_RENDERER` (`auto`, `virgl`, `virtio`,
-`software`). Without `/dev/kvm` or a GPU node the script warns and still
-runs in software mode.
+Environment variables: `SL_PORT` (default `19400`), `SL_DISPLAY` for the
+daemon display path (`stream` or `screencap`, default `stream`), `SL_CPUS`,
+`SL_MEM` (MB), `SL_RENDERER` (`auto`, `virgl`, `virtio`, `software`). Without
+`/dev/kvm` or a GPU node the script warns and still runs in software mode.
+The demo script uses `SL_DISPLAY` as the X display only when it is not
+`stream` or `screencap` (old default `:99`); otherwise it uses `DISPLAY`.
 
 By hand:
 
@@ -118,7 +144,7 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances |
+| `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances, `display_path` (`stream` or `screencap`) |
 | `GET /api/instances` | List instances |
 | `POST /api/instances` | Create an instance (`id`, `cpus`, `mem_mb`, `renderer`, ...) |
 | `GET /api/instances/:id` | One instance and its runtime state |
