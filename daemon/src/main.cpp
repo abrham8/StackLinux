@@ -678,12 +678,23 @@ static void boot_flow(Instance* I) {
   }
   setstate("booting");
   // Configure the guest network path and adbd over TCP through the serial console.
+  // Android-x86 names the virtio NIC eth0, not wifi_eth. Pick the first
+  // interface that exists so the guest network comes up on any image.
   std::string net_sh =
       "#!/system/bin/sh\n"
       "while true; do\n"
-      "  ip link set wifi_eth up 2>/dev/null\n"
-      "  ip addr replace 10.0.2.15/24 dev wifi_eth 2>/dev/null\n"
-      "  ip route replace default via 10.0.2.2 dev wifi_eth 2>/dev/null\n"
+      "  IF=\"\"\n"
+      "  for c in eth0 eth1 wifi_eth; do\n"
+      "    if ip link show $c >/dev/null 2>&1; then IF=$c; break; fi\n"
+      "  done\n"
+      "  if [ -z \"$IF\" ]; then\n"
+      "    IF=$(ip -o link 2>/dev/null | awk -F': ' '$2 !~ /lo/ {print $2; exit}')\n"
+      "  fi\n"
+      "  if [ -n \"$IF\" ]; then\n"
+      "    ip link set $IF up 2>/dev/null\n"
+      "    ip addr replace 10.0.2.15/24 dev $IF 2>/dev/null\n"
+      "    ip route replace default via 10.0.2.2 dev $IF 2>/dev/null\n"
+      "  fi\n"
       "  ip rule add pref 100 from all lookup main 2>/dev/null\n"
       "  sleep 1\n"
       "done\n";
@@ -702,11 +713,28 @@ static void boot_flow(Instance* I) {
     if (n > 0) adb_wait_ms = n;
   }
   int64_t adb_end = now_ms() + adb_wait_ms;
+  int64_t next_diag = now_ms();
   while (I->running && now_ms() < adb_end) {
     if (!qemu_alive()) { fail("qemu process exited during boot"); return; }
     I->adb.connect(I->serial_name());
     std::string st = I->adb.state();
     if (st == "device") { adb_ok = true; break; }
+    if (now_ms() >= next_diag) {
+      // Log progress from the serial console so a slow boot is easy to read.
+      next_diag = now_ms() + 60000;
+      sc.drain(300);
+      sc.send_line("echo SL_DIAG_BEGIN; ip -o addr 2>/dev/null | head -5; getprop sys.boot_completed; getprop init.svc.adbd; echo SL_DIAG_END");
+      std::string diag;
+      if (sc.wait_for("SL_DIAG_END", 8000, &diag)) {
+        std::string one;
+        for (char c : diag) one += (c == '\n' || c == '\r') ? ' ' : c;
+        while (!one.empty() && one.front() == ' ') one.erase(one.begin());
+        if (one.size() > 300) one = one.substr(one.size() - 300);
+        logmsg("[" + I->id + "] adb state=" + st + " serial: " + trim(one));
+      } else {
+        logmsg("[" + I->id + "] adb state=" + st + " serial diag timed out");
+      }
+    }
     usleep(1500 * 1000);
   }
   if (!I->running) return;
