@@ -1,6 +1,9 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#ifdef HAVE_XFT
+#include <X11/Xft/Xft.h>
+#endif
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -194,6 +197,8 @@ bool g_own_window_mode = false;
 int g_tab = 0;
 bool g_action_pending = false;
 bool g_action_reported = false;
+int g_mouse_x = -1;
+int g_mouse_y = -1;
 
 struct ActionResult {
   std::mutex mutex;
@@ -535,6 +540,12 @@ struct Color {
   unsigned long value;
 };
 
+#ifdef HAVE_XFT
+XftDraw* g_xft_draw = nullptr;
+std::map<std::pair<int, bool>, XftFont*> g_xft_fonts;
+std::map<unsigned long, XftColor> g_xft_colors;
+#endif
+
 Color color(Display* display, int screen, const char* hex) {
   XColor parsed{};
   Colormap map = DefaultColormap(display, screen);
@@ -544,18 +555,149 @@ Color color(Display* display, int screen, const char* hex) {
   return {BlackPixel(display, screen)};
 }
 
+void rounded_rect(Display* display, Window window, GC gc, Color fill, int x, int y, int width,
+                  int height, int radius) {
+  if (width <= 0 || height <= 0) return;
+  radius = std::max(0, std::min(radius, std::min(width, height) / 2));
+  XSetForeground(display, gc, fill.value);
+  if (radius == 0) {
+    XFillRectangle(display, window, gc, x, y, static_cast<unsigned int>(width),
+                   static_cast<unsigned int>(height));
+    return;
+  }
+  const unsigned int diameter = static_cast<unsigned int>(radius * 2);
+  XFillRectangle(display, window, gc, x + radius, y, static_cast<unsigned int>(width - radius * 2),
+                 static_cast<unsigned int>(height));
+  XFillRectangle(display, window, gc, x, y + radius, static_cast<unsigned int>(width),
+                 static_cast<unsigned int>(height - radius * 2));
+  XFillArc(display, window, gc, x, y, diameter, diameter, 90 * 64, 90 * 64);
+  XFillArc(display, window, gc, x + width - radius * 2, y, diameter, diameter, 0, 90 * 64);
+  XFillArc(display, window, gc, x, y + height - radius * 2, diameter, diameter,
+           180 * 64, 90 * 64);
+  XFillArc(display, window, gc, x + width - radius * 2, y + height - radius * 2, diameter,
+           diameter, 270 * 64, 90 * 64);
+}
+
+#ifdef HAVE_XFT
+XftFont* xft_font(Display* display, int size, bool medium) {
+  const std::pair<int, bool> key{size, medium};
+  auto found = g_xft_fonts.find(key);
+  if (found != g_xft_fonts.end()) return found->second;
+  const std::string pattern = "sans:pixelsize=" + std::to_string(size) +
+                              (medium ? ":weight=medium" : ":weight=regular");
+  XftFont* font = XftFontOpenName(display, DefaultScreen(display), pattern.c_str());
+  g_xft_fonts[key] = font;
+  return font;
+}
+
+XftColor* xft_color(Display* display, unsigned long pixel) {
+  auto found = g_xft_colors.find(pixel);
+  if (found != g_xft_colors.end()) return &found->second;
+  XColor source{};
+  source.pixel = pixel;
+  XQueryColor(display, DefaultColormap(display, DefaultScreen(display)), &source);
+  XRenderColor render{source.red, source.green, source.blue, 0xffff};
+  XftColor allocated{};
+  if (!XftColorAllocValue(display, DefaultVisual(display, DefaultScreen(display)),
+                          DefaultColormap(display, DefaultScreen(display)), &render, &allocated)) {
+    return nullptr;
+  }
+  return &g_xft_colors.emplace(pixel, allocated).first->second;
+}
+
+void free_xft_resources(Display* display) {
+  if (g_xft_draw) XftDrawDestroy(g_xft_draw);
+  g_xft_draw = nullptr;
+  for (auto& entry : g_xft_fonts) {
+    if (entry.second) XftFontClose(display, entry.second);
+  }
+  g_xft_fonts.clear();
+  for (auto& entry : g_xft_colors) {
+    XftColorFree(display, DefaultVisual(display, DefaultScreen(display)),
+                 DefaultColormap(display, DefaultScreen(display)), &entry.second);
+  }
+  g_xft_colors.clear();
+}
+#endif
+
 void text(Display* display, Window window, GC gc, int x, int y, const std::string& value,
-          size_t max_chars = 100) {
+          size_t max_chars = 100, int pixel_size = 12, bool medium = false) {
   std::string clipped = value.substr(0, max_chars);
+#ifdef HAVE_XFT
+  XftFont* font = xft_font(display, pixel_size, medium);
+  XGCValues values{};
+  XGetGCValues(display, gc, GCForeground, &values);
+  XftColor* foreground = xft_color(display, values.foreground);
+  if (g_xft_draw && font && foreground) {
+    XftDrawStringUtf8(g_xft_draw, foreground, font, x, y,
+                      reinterpret_cast<const FcChar8*>(clipped.data()),
+                      static_cast<int>(clipped.size()));
+    return;
+  }
+#else
+  (void)pixel_size;
+  (void)medium;
+#endif
   XDrawString(display, window, gc, x, y, clipped.c_str(), static_cast<int>(clipped.size()));
 }
 
-void button(Display* display, Window window, GC gc, Color foreground, Color border, int x, int y,
-            int width, const std::string& label) {
-  XSetForeground(display, gc, border.value);
-  XFillRectangle(display, window, gc, x, y, static_cast<unsigned int>(width), 30);
+bool hovered(int x, int y, int width, int height) {
+  return g_mouse_x >= x && g_mouse_x < x + width && g_mouse_y >= y && g_mouse_y < y + height;
+}
+
+void button(Display* display, Window window, GC gc, Color foreground, Color fill, Color hover,
+            Color accent_hover, int x, int y, int width, const std::string& label) {
+  static const Color accent_fill = color(display, DefaultScreen(display), "#3ddc84");
+  const bool accent_action = fill.value == accent_fill.value;
+  rounded_rect(display, window, gc,
+               hovered(x, y, width, 30) ? (accent_action ? accent_hover : hover) : fill,
+               x, y, width, 30, 6);
   XSetForeground(display, gc, foreground.value);
   text(display, window, gc, x + 8, y + 20, label, 26);
+}
+
+void tool_icon(Display* display, Window window, GC gc, int index, int center_x, int center_y) {
+  XSetLineAttributes(display, gc, 2, LineSolid, CapRound, JoinRound);
+  switch (index) {
+    case 0:
+      XDrawLine(display, window, gc, center_x + 6, center_y, center_x - 5, center_y);
+      XDrawLine(display, window, gc, center_x - 5, center_y, center_x, center_y - 5);
+      XDrawLine(display, window, gc, center_x - 5, center_y, center_x, center_y + 5);
+      break;
+    case 1:
+      XDrawLine(display, window, gc, center_x - 7, center_y - 1, center_x, center_y - 7);
+      XDrawLine(display, window, gc, center_x, center_y - 7, center_x + 7, center_y - 1);
+      XDrawLine(display, window, gc, center_x - 5, center_y - 2, center_x - 5, center_y + 6);
+      XDrawLine(display, window, gc, center_x + 5, center_y - 2, center_x + 5, center_y + 6);
+      XDrawLine(display, window, gc, center_x - 5, center_y + 6, center_x + 5, center_y + 6);
+      break;
+    case 2:
+      XDrawRectangle(display, window, gc, center_x - 6, center_y - 5, 9, 10);
+      XDrawRectangle(display, window, gc, center_x - 2, center_y - 3, 9, 10);
+      break;
+    case 3:
+      XDrawArc(display, window, gc, center_x - 6, center_y - 6, 12, 12, 35 * 64, 285 * 64);
+      XDrawLine(display, window, gc, center_x + 4, center_y - 6, center_x + 6, center_y - 1);
+      XDrawLine(display, window, gc, center_x + 4, center_y - 6, center_x - 1, center_y - 5);
+      break;
+    case 4:
+      XDrawLine(display, window, gc, center_x - 6, center_y - 2, center_x - 6, center_y - 6);
+      XDrawLine(display, window, gc, center_x - 6, center_y - 6, center_x - 2, center_y - 6);
+      XDrawLine(display, window, gc, center_x + 2, center_y - 6, center_x + 6, center_y - 6);
+      XDrawLine(display, window, gc, center_x + 6, center_y - 6, center_x + 6, center_y - 2);
+      XDrawLine(display, window, gc, center_x - 6, center_y + 2, center_x - 6, center_y + 6);
+      XDrawLine(display, window, gc, center_x - 6, center_y + 6, center_x - 2, center_y + 6);
+      XDrawLine(display, window, gc, center_x + 2, center_y + 6, center_x + 6, center_y + 6);
+      XDrawLine(display, window, gc, center_x + 6, center_y + 6, center_x + 6, center_y + 2);
+      break;
+    case 5:
+      XDrawRectangle(display, window, gc, center_x - 6, center_y - 5, 10, 10);
+      XDrawLine(display, window, gc, center_x, center_y + 1, center_x + 7, center_y - 6);
+      XDrawLine(display, window, gc, center_x + 3, center_y - 6, center_x + 7, center_y - 6);
+      XDrawLine(display, window, gc, center_x + 7, center_y - 6, center_x + 7, center_y - 2);
+      break;
+  }
+  XSetLineAttributes(display, gc, 1, LineSolid, CapButt, JoinMiter);
 }
 
 void draw(Display* display, Window window, GC gc, int width, int height, Color background,
@@ -566,6 +708,8 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   static const Color input = color(display, DefaultScreen(display), "#0d1016");
   static const Color line = color(display, DefaultScreen(display), "#252b38");
   static const Color faint = color(display, DefaultScreen(display), "#7f8799");
+  static const Color hover = color(display, DefaultScreen(display), "#212733");
+  static const Color accent_hover = color(display, DefaultScreen(display), "#5ae497");
   const int left = 230, right = 285, bottom = 64;
   const int right_x = std::max(left + 350, width - right);
 
@@ -577,9 +721,9 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   XSetForeground(display, gc, line.value);
   XDrawLine(display, window, gc, left, 0, left, height - bottom);
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, 20, 34, "StackLinux", 24);
+  text(display, window, gc, 20, 34, "StackLinux", 24, 15, true);
   XSetForeground(display, gc, faint.value);
-  text(display, window, gc, 20, 60, "INSTANCES", 14);
+  text(display, window, gc, 20, 60, "INSTANCES", 14, 11, true);
 
   const int row_height = 68;
   const int list_top = 76;
@@ -589,14 +733,15 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
     if (index >= static_cast<int>(g_instances.size())) break;
     int y = list_top + row * row_height;
     const Instance& instance = g_instances[static_cast<size_t>(index)];
-    XSetForeground(display, gc, index == g_selected ? selected.value : surface.value);
-    XFillRectangle(display, window, gc, 10, y, left - 20, 58);
+    const Color row_fill = index == g_selected ? selected :
+                           (hovered(10, y, left - 20, 58) ? hover : surface);
+    rounded_rect(display, window, gc, row_fill, 10, y, left - 20, 58, 9);
     XSetForeground(display, gc, accent.value);
-    XFillRectangle(display, window, gc, 18, y + 10, 36, 36);
+    rounded_rect(display, window, gc, accent, 18, y + 10, 36, 36, 10);
     XSetForeground(display, gc, sidebar.value);
     text(display, window, gc, 25, y + 33, "A", 2);
     XSetForeground(display, gc, foreground.value);
-    text(display, window, gc, 64, y + 23, instance.name, 20);
+    text(display, window, gc, 64, y + 23, instance.name, 20, 13, true);
     XSetForeground(display, gc, muted.value);
     text(display, window, gc, 64, y + 44,
          instance.state == "online" ? "Running - Android" : "Off", 22);
@@ -607,26 +752,30 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   XSetForeground(display, gc, muted.value);
   text(display, window, gc, 20, nav_y + 30, "Game list", 22);
   XSetForeground(display, gc, input.value);
-  XFillRectangle(display, window, gc, 12, height - bottom - 72, left - 24, 34);
+  rounded_rect(display, window, gc, input, 12, height - bottom - 72, left - 24, 34, 8);
   XSetForeground(display, gc, g_search_focused ? accent.value : faint.value);
   text(display, window, gc, 20, height - bottom - 50,
        g_search.empty() ? "Search everything - Ctrl+K" : g_search, 28);
-  button(display, window, gc, foreground, raised, 12, height - bottom - 30, 66, "Start");
-  button(display, window, gc, foreground, raised, 86, height - bottom - 30, 66, "Stop");
+  button(display, window, gc, foreground, raised, hover, accent_hover, 12,
+         height - bottom - 30, 66, "Start");
+  button(display, window, gc, foreground, raised, hover, accent_hover, 86,
+         height - bottom - 30, 66, "Stop");
 
   const Instance* instance = g_selected >= 0 && g_selected < static_cast<int>(g_instances.size())
                                  ? &g_instances[static_cast<size_t>(g_selected)] : nullptr;
   XSetForeground(display, gc, foreground.value);
   text(display, window, gc, left + 26, 34,
        g_name_focused ? "New instance: " + g_name + "_" :
-                        (instance ? instance->name : "Welcome to StackLinux"), 52);
+                        (instance ? instance->name : "Welcome to StackLinux"), 52, 15, true);
   XSetForeground(display, gc, muted.value);
   std::string package = g_selected_app >= 0 && g_selected_app < static_cast<int>(g_apps.size())
                             ? g_apps[static_cast<size_t>(g_selected_app)].package
                             : (instance ? "Select an app to get started" : "Choose an instance to continue");
   text(display, window, gc, left + 26, 58, package, 46);
-  button(display, window, gc, foreground, raised, right_x - 196, 18, 92, "New instance");
-  button(display, window, gc, foreground, raised, right_x - 92, 18, 82, "Refresh");
+  button(display, window, gc, foreground, raised, hover, accent_hover,
+         right_x - 196, 18, 92, "New instance");
+  button(display, window, gc, foreground, raised, hover, accent_hover,
+         right_x - 92, 18, 82, "Refresh");
 
   const char* tabs[] = {"Screen", "Game controls", "Macros", "Apps", "Settings"};
   int tab_width = std::max(90, (right_x - left - 40) / 5);
@@ -647,21 +796,21 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
       int index = g_app_scroll + row;
       if (index >= static_cast<int>(g_apps.size())) break;
       int y = 140 + row * 52;
-      XSetForeground(display, gc, index == g_selected_app ? selected.value : surface.value);
-      XFillRectangle(display, window, gc, left + 24, y, right_x - left - 48, 44);
+      const Color row_fill = index == g_selected_app ? selected :
+                             (hovered(left + 24, y, right_x - left - 48, 44) ? hover : surface);
+      rounded_rect(display, window, gc, row_fill, left + 24, y, right_x - left - 48, 44, 8);
       XSetForeground(display, gc, foreground.value);
       text(display, window, gc, left + 38, y + 19, g_apps[index].label, 32);
       XSetForeground(display, gc, muted.value);
       text(display, window, gc, left + 38, y + 37, g_apps[index].package, 48);
     }
   } else if (g_tab == 4) {
-    XSetForeground(display, gc, surface.value);
-    XFillRectangle(display, window, gc, left + 24, 126, right_x - left - 48, 112);
+    rounded_rect(display, window, gc, surface, left + 24, 126, right_x - left - 48, 112, 10);
     XSetForeground(display, gc, foreground.value);
     text(display, window, gc, left + 40, 154, "App window behavior", 28);
     XSetForeground(display, gc, muted.value);
     text(display, window, gc, left + 40, 178, "Open apps in their own windows", 34);
-    button(display, window, gc, foreground, raised, left + 40, 190, 188,
+    button(display, window, gc, foreground, raised, hover, accent_hover, left + 40, 190, 188,
            g_own_window_mode ? "Own-window apps: On" : "Own-window apps: Off");
     XSetForeground(display, gc, faint.value);
     text(display, window, gc, left + 40, 262,
@@ -672,12 +821,9 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
     int phone_h = std::min(440, height - bottom - 190);
     int phone_x = left + (right_x - left - phone_w) / 2;
     int phone_y = 132 + std::max(0, (height - bottom - 190 - phone_h) / 2);
-    XSetForeground(display, gc, raised.value);
-    XFillRectangle(display, window, gc, phone_x - 8, phone_y - 8,
-                   static_cast<unsigned int>(phone_w + 16), static_cast<unsigned int>(phone_h + 16));
-    XSetForeground(display, gc, input.value);
-    XFillRectangle(display, window, gc, phone_x, phone_y,
-                   static_cast<unsigned int>(phone_w), static_cast<unsigned int>(phone_h));
+    rounded_rect(display, window, gc, raised, phone_x - 8, phone_y - 8,
+                 phone_w + 16, phone_h + 16, 14);
+    rounded_rect(display, window, gc, input, phone_x, phone_y, phone_w, phone_h, 10);
     XSetForeground(display, gc, faint.value);
     text(display, window, gc, phone_x + 24, phone_y + phone_h / 2,
          instance && instance->state == "online" ? "Android screen preview" : "Start an instance to view", 34);
@@ -690,33 +836,32 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   }
 
   const int card_x = right_x + 12, card_w = std::max(180, width - card_x - 12);
-  XSetForeground(display, gc, surface.value);
-  XFillRectangle(display, window, gc, card_x, 20, card_w, 210);
+  rounded_rect(display, window, gc, surface, card_x, 20, card_w, 210, 10);
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, card_x + 14, 44, "Saved states", 20);
+  text(display, window, gc, card_x + 18, 48, "Saved states", 20, 15, true);
   XSetForeground(display, gc, muted.value);
-  text(display, window, gc, card_x + 14, 72, "No saved states yet", 24);
-  button(display, window, gc, foreground, raised, card_x + 12, 88, 52, "Load");
-  button(display, window, gc, foreground, raised, card_x + 72, 88, 62, "Delete");
-  button(display, window, gc, sidebar, accent, card_x + 12, 126, std::max(140, card_w - 24), "Save current state");
-  XSetForeground(display, gc, surface.value);
-  XFillRectangle(display, window, gc, card_x, 244, card_w, 76);
+  text(display, window, gc, card_x + 18, 74, "No saved states yet", 24);
+  button(display, window, gc, foreground, raised, hover, accent_hover,
+         card_x + 16, 90, 52, "Load");
+  button(display, window, gc, foreground, raised, hover, accent_hover,
+         card_x + 76, 90, 62, "Delete");
+  button(display, window, gc, sidebar, accent, hover, accent_hover, card_x + 16, 130,
+         std::max(140, card_w - 32), "Save current state");
+  rounded_rect(display, window, gc, surface, card_x, 248, card_w, 76, 10);
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, card_x + 14, 270, "Automation", 22);
+  text(display, window, gc, card_x + 18, 276, "Automation", 22, 15, true);
   XSetForeground(display, gc, muted.value);
-  text(display, window, gc, card_x + 14, 296, "No automation running", 24);
-  XSetForeground(display, gc, surface.value);
-  XFillRectangle(display, window, gc, card_x, 332, card_w, 76);
+  text(display, window, gc, card_x + 18, 302, "No automation running", 24);
+  rounded_rect(display, window, gc, surface, card_x, 342, card_w, 76, 10);
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, card_x + 14, 358, "Network", 22);
+  text(display, window, gc, card_x + 18, 370, "Network", 22, 15, true);
   XSetForeground(display, gc, muted.value);
-  text(display, window, gc, card_x + 14, 384, "Instance network status", 24);
-  XSetForeground(display, gc, surface.value);
-  XFillRectangle(display, window, gc, card_x, 420, card_w, 102);
+  text(display, window, gc, card_x + 18, 396, "Instance network status", 24);
+  rounded_rect(display, window, gc, surface, card_x, 436, card_w, 102, 10);
   XSetForeground(display, gc, foreground.value);
-  text(display, window, gc, card_x + 14, 446, "Macros", 22);
+  text(display, window, gc, card_x + 18, 464, "Macros", 22, 15, true);
   XSetForeground(display, gc, muted.value);
-  text(display, window, gc, card_x + 14, 474, "Record a sequence in the viewer.", 34);
+  text(display, window, gc, card_x + 18, 492, "Record a sequence in the viewer.", 34);
   XSetForeground(display, gc, line.value);
   XDrawLine(display, window, gc, 0, height - bottom, width, height - bottom);
   const char* tools[] = {"Back", "Home", "Recent", "Rotate", "Full", "Popout", "Controls", "Keys", "Macro", "Camera", "Record", "Info", "Own window"};
@@ -724,8 +869,16 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
   for (int i = 0; i < 13; ++i) {
     int x = tool_start + i * tool_width;
     if (x + 50 >= width) break;
-    XSetForeground(display, gc, i == 12 ? accent.value : muted.value);
-    text(display, window, gc, x + 3, height - 28, tools[i], 12);
+    if (i == 12) {
+      const int action_width = std::max(52, tool_width - 8);
+      rounded_rect(display, window, gc, accent, x + 2, height - 54, action_width, 38, 6);
+      XSetForeground(display, gc, sidebar.value);
+      text(display, window, gc, x + 6, height - 30, tools[i], 12, 11, true);
+    } else {
+      XSetForeground(display, gc, muted.value);
+      if (i < 6) tool_icon(display, window, gc, i, x + tool_width / 2, height - 47);
+      text(display, window, gc, x + 3, height - 26, tools[i], 12, 11);
+    }
   }
   XSetForeground(display, gc, faint.value);
   text(display, window, gc, 12, height - 10, "Launcher design based on AndroidBox by Wolklaw, MIT", 60);
@@ -820,9 +973,14 @@ int main(int argc, char** argv) {
   XStoreName(display, window, "StackLinux Launcher");
   Atom wm_delete = XInternAtom(display, "WM_DELETE_WINDOW", False);
   XSetWMProtocols(display, window, &wm_delete, 1);
-  XSelectInput(display, window, ExposureMask | ButtonPressMask | KeyPressMask | StructureNotifyMask);
+  XSelectInput(display, window, ExposureMask | ButtonPressMask | KeyPressMask |
+                                PointerMotionMask | StructureNotifyMask);
   XMapWindow(display, window);
   GC gc = XCreateGC(display, window, 0, nullptr);
+#ifdef HAVE_XFT
+  g_xft_draw = XftDrawCreate(display, window, DefaultVisual(display, screen),
+                             DefaultColormap(display, screen));
+#endif
   Color background = color(display, screen, "#151921");
   Color foreground = color(display, screen, "#e6e9f0");
   Color muted = color(display, screen, "#a7aebd");
@@ -846,6 +1004,10 @@ int main(int argc, char** argv) {
         height = event.xconfigure.height;
         dirty = true;
       } else if (event.type == Expose) {
+        dirty = true;
+      } else if (event.type == MotionNotify) {
+        g_mouse_x = event.xmotion.x;
+        g_mouse_y = event.xmotion.y;
         dirty = true;
       } else if (event.type == KeyPress) {
         char chars[16] = {};
@@ -968,6 +1130,9 @@ int main(int argc, char** argv) {
     }
     usleep(30000);
   }
+#ifdef HAVE_XFT
+  free_xft_resources(display);
+#endif
   XFreeGC(display, gc);
   XCloseDisplay(display);
   return 0;
