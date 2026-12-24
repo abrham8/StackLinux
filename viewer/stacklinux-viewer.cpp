@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
     return true;
   };
   // Scaling state: maps are rebuilt only when source or window size changes.
-  std::vector<int> xmap;
+  std::vector<int> xmap, ymap;
   int map_sw = 0, map_sh = 0, map_ww = 0, map_wh = 0;
   int map_dw = 0, map_dh = 0, map_ox = 0, map_oy = 0;
   auto prepare_scaling = [&](int sw, int sh) {
@@ -468,6 +468,8 @@ int main(int argc, char** argv) {
     map_oy = (h - map_dh) / 2;
     xmap.assign((size_t)map_dw, 0);
     for (int x = 0; x < map_dw; x++) xmap[(size_t)x] = std::min(sw - 1, (x * sw) / map_dw);
+    ymap.assign((size_t)map_dh, 0);
+    for (int y = 0; y < map_dh; y++) ymap[(size_t)y] = std::min(sh - 1, (y * sh) / map_dh);
   };
   unsigned char* dst = nullptr;
   int dst_stride = 0;
@@ -484,8 +486,7 @@ int main(int argc, char** argv) {
         }
       } else {
         if (y < map_oy || y >= map_oy + map_dh) { memset(row, 0, (size_t)w * 4); continue; }
-        int sy = ((y - map_oy) * sh) / map_dh;
-        if (sy >= sh) sy = sh - 1;
+        int sy = ymap[(size_t)(y - map_oy)];
         const unsigned char* sr = s + (size_t)sy * sw * 4;
         memset(row, 0, (size_t)map_ox * 4);
         for (int x = 0; x < map_dw; x++) {

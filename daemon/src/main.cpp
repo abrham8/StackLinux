@@ -323,6 +323,7 @@ struct Instance {
   bool boot_completed = false;
   std::string gpu_used, accel_used;
   std::string display_path = "none";  // stream | screencap | none
+  std::string decode_mode = "none";   // software | vaapi | none
   Adb adb;
   InputChannel input;
   KeymapEngine km;
@@ -359,7 +360,8 @@ struct Instance {
            {"backend", backend},
            {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width}, {"height", height}, {"dpi", dpi},
            {"renderer", (renderer_used.empty() || state == "stopped") ? renderer : renderer_used},
-           {"gpu", gpu_used}, {"accel", accel_used}, {"display_path", display_path}, {"adb_port", adb_port},
+           {"gpu", gpu_used}, {"accel", accel_used}, {"display_path", display_path},
+           {"decode_mode", decode_mode}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
@@ -770,12 +772,39 @@ static bool have_ffmpeg() {
   return cached == 1;
 }
 
+static bool have_vaapi() {
+  static int cached = -1;
+  if (cached >= 0) return cached == 1;
+  if (!exists("/dev/dri/renderD128")) {
+    cached = 0;
+    return false;
+  }
+  FILE* p = popen("ffmpeg -hide_banner -hwaccels 2>/dev/null", "r");
+  if (!p) {
+    cached = 0;
+    return false;
+  }
+  char line[256];
+  while (fgets(line, sizeof(line), p)) {
+    if (trim(line) == "vaapi") cached = 1;
+  }
+  int status = pclose(p);
+  if (status != 0) cached = 0;
+  if (cached < 0) cached = 0;
+  return cached == 1;
+}
+
 static void set_display_path(Instance* I, const std::string& path) {
   std::lock_guard<std::mutex> lk(I->mu);
   I->display_path = path;
 }
 
-// Publish one RGBA frame to the shared-memory ring (caller holds frame_mu).
+static void set_decode_mode(Instance* I, const std::string& mode) {
+  std::lock_guard<std::mutex> lk(I->mu);
+  I->decode_mode = mode;
+}
+
+// Publish one RGBA frame to the shared-memory ring.
 static void frame_shm_publish(Instance* I, const unsigned char* data, int w, int h) {
   if (!data || w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
   size_t slot_bytes = (size_t)w * (size_t)h * 4;
@@ -885,7 +914,7 @@ static void stream_writer(StreamWriterCtx ctx) {
 
 // Real-time path: scrcpy H.264 stream -> ffmpeg decoder -> RGBA frames.
 // Returns 0 when the instance stopped, 1 when the stream failed (caller falls back).
-static int stream_loop(Instance* I, std::string& why) {
+static int stream_loop(Instance* I, std::string& why, const std::string& decode_mode) {
   unsigned char meta[69];
   if (!stream_read_exact(I, (char*)meta, sizeof(meta), wall_ms() + 4000)) {
     why = "scrcpy video header timeout";
@@ -900,6 +929,10 @@ static int stream_loop(Instance* I, std::string& why) {
   int in_pipe[2], out_pipe[2];
   if (pipe(in_pipe) != 0) { why = "pipe failed"; return 1; }
   if (pipe(out_pipe) != 0) { close(in_pipe[0]); close(in_pipe[1]); why = "pipe failed"; return 1; }
+  const char* threads_env = getenv("SL_FFMPEG_THREADS");
+  std::string threads = (threads_env && *threads_env) ? threads_env : "auto";
+  if (threads != "1" && threads != "2" && threads != "auto") threads = "auto";
+  const char* thread_count = threads == "auto" ? "0" : threads.c_str();
   pid_t pid = fork();
   if (pid < 0) {
     close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
@@ -912,9 +945,19 @@ static int stream_loop(Instance* I, std::string& why) {
     close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
     int lf = open((I->run_dir() + "/ffmpeg.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (lf >= 0) { dup2(lf, STDERR_FILENO); close(lf); }
-    execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-analyzeduration", "0",
-           "-f", "h264", "-i", "pipe:0",
-           "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
+    if (decode_mode == "vaapi") {
+      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+             "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-threads", thread_count,
+             "-f", "h264", "-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128",
+             "-hwaccel_output_format", "vaapi", "-i", "pipe:0",
+             "-vf", "hwdownload,format=nv12,format=rgba", "-fps_mode", "passthrough",
+             "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
+    } else {
+      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+             "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-threads", thread_count,
+             "-f", "h264", "-i", "pipe:0", "-fps_mode", "passthrough",
+             "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
+    }
     _exit(127);
   }
   close(in_pipe[0]);
@@ -959,9 +1002,8 @@ static int stream_loop(Instance* I, std::string& why) {
     int64_t now = wall_ms();
     {
       std::lock_guard<std::mutex> lk(I->frame_mu);
-      I->rgba.assign(frame_buf.begin(), frame_buf.end());
+      I->rgba.swap(frame_buf);
       I->fw = vw; I->fh = vh; I->fseq++;
-      frame_shm_publish(I, I->rgba.data(), vw, vh);
       if (!first) {
         double dt = (double)(now - last_ms);
         if (dt <= 0) dt = 1;
@@ -976,12 +1018,15 @@ static int stream_loop(Instance* I, std::string& why) {
       }
       I->last_frame_wall = now;
     }
+    frame_shm_publish(I, I->rgba.data(), vw, vh);
+    frame_buf.resize(frame_size);
     last_ms = now;
     if (first) {
       first = false;
       set_display_path(I, "stream");
+      set_decode_mode(I, decode_mode);
       logmsg("[" + I->id + "] display path: stream (scrcpy video + ffmpeg h264, " +
-             std::to_string(vw) + "x" + std::to_string(vh) + ")");
+             decode_mode + ", " + std::to_string(vw) + "x" + std::to_string(vh) + ")");
     }
   }
   bool stopped = !I->running || !I->display_on;
@@ -1042,12 +1087,37 @@ static void display_flow(Instance* I) {
       // Put one screencap frame on screen first so the viewer never starts black
       // while ffmpeg probes the H.264 stream.
       if (!capture_screencap(I)) usleep(100 * 1000);
-      int r = stream_loop(I, why);
+      const char* decode_env = getenv("SL_DECODE");
+      std::string decode_pref = (decode_env && *decode_env) ? decode_env : "auto";
+      if (decode_pref != "software" && decode_pref != "vaapi") decode_pref = "auto";
+      bool try_vaapi = decode_pref != "software" && have_vaapi();
+      int r = stream_loop(I, why, try_vaapi ? "vaapi" : "software");
       if (r == 0) return;
+      if (try_vaapi && I->running && I->display_on) {
+        logmsg("[" + I->id + "] VAAPI decode failed (" + why + "); restarting scrcpy for software decode");
+        bool input_ready = false;
+        std::string input_error;
+        {
+          std::lock_guard<std::mutex> lk(I->input_mu);
+          I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port,
+                        I->width, I->height, I->run_dir() + "/scrcpy.log");
+          input_ready = I->input.mode == "scrcpy";
+          input_error = I->input.last_error;
+        }
+        if (input_ready) {
+          std::string software_why;
+          r = stream_loop(I, software_why, "software");
+          if (r == 0) return;
+          why = "VAAPI failed (" + why + "); software decode failed (" + software_why + ")";
+        } else {
+          why += "; could not restart scrcpy for software decode: " + input_error;
+        }
+      }
     }
     logmsg("[" + I->id + "] display stream unavailable (" + why + "); falling back to screencap");
   }
   set_display_path(I, "screencap");
+  set_decode_mode(I, "none");
   logmsg("[" + I->id + "] display path: screencap" +
          (pref == "screencap" ? std::string(" (SL_DISPLAY=screencap)") : std::string(" (fallback)")));
   screencap_loop(I);
@@ -1092,6 +1162,7 @@ static void stop_instance(Instance* I) {
   I->qemu_pid = 0;
   I->state = "stopped";
   I->display_path = "none";
+  I->decode_mode = "none";
   I->boot_completed = false;
   if (was) logmsg("[" + I->id + "] stopped");
 }
@@ -1124,6 +1195,7 @@ static bool start_instance(Instance* I) {
     I->state = "starting";
     I->renderer_used.clear();
     I->display_path = "none";
+    I->decode_mode = "none";
   }
   if (I->backend == "waydroid") I->boot_thr = std::thread([I]() { waydroid_flow(I); });
   else I->boot_thr = std::thread([I]() { boot_flow(I); });
@@ -1178,6 +1250,14 @@ static std::string active_display_path() {
   }
   const char* e = getenv("SL_DISPLAY");
   return (e && std::string(e) == "screencap") ? "screencap" : "stream";
+}
+static std::string active_decode_mode() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (auto& kv : g_inst) {
+    std::lock_guard<std::mutex> l2(kv.second->mu);
+    if (kv.second->display_path != "" && kv.second->display_path != "none") return kv.second->decode_mode;
+  }
+  return "none";
 }
 static json err_json(const std::string& msg, int code = 400) {
   return json{{"error", msg}, {"ok", false}, {"_status", code}};
@@ -1510,7 +1590,8 @@ int main(int argc, char** argv) {
   srv.route("GET", "/api/status", [&](const HttpReq&) {
     json j{{"ok", true}, {"name", "stacklinuxd"}, {"version", "1.0.0"}, {"pid", getpid()},
            {"uptime_s", (wall_ms() - g_started_ms) / 1000}, {"rss_kb", proc_rss_kb(getpid())},
-           {"display_path", active_display_path()}, {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
+           {"display_path", active_display_path()}, {"decode_mode", active_decode_mode()},
+           {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
     return from_json(j);
   });
 
