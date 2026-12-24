@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup download resume test
+        run: bash scripts/test-setup-resume.sh
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
