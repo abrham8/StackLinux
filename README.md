@@ -69,7 +69,8 @@ bash scripts/beta-demo.sh
 
 This starts the daemon if needed, creates and boots an instance named
 `beta`, launches the Settings app (`com.android.settings`), and opens the
-host window. To launch a different app instead:
+host window. Open the launcher hub with `build/stacklinux-launcher`.
+To launch a different app instead:
 
 ```sh
 bash scripts/beta-demo.sh <package-name>
@@ -180,6 +181,7 @@ docker run -d --name redroid --privileged \
 ## Project layout
 
 - `daemon/` — the `stacklinuxd` daemon and its HTTP API.
+- `launcher/stacklinux-launcher.cpp` — the X11 launcher hub for instances and apps.
 - `viewer/stacklinux-viewer.cpp` — the X11 host window.
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
