@@ -118,11 +118,21 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
     mv data/iso-build/sfs/system.img data/iso-build/system.img
     rm -rf data/iso-build/sfs
     # Software graphics profile for hosts without a GPU.
-    debugfs -R "dump /system/build.prop data/iso-build/build.prop" data/iso-build/system.img >/dev/null 2>&1
-    if [ -f data/iso-build/build.prop ]; then
+    BUILD_PROP_PATH=""
+    for path in /build.prop /system/build.prop; do
+      if debugfs -R "stat $path" data/iso-build/system.img 2>&1 | grep -q "Type: regular"; then
+        BUILD_PROP_PATH="$path"
+        break
+      fi
+    done
+    if [ -n "$BUILD_PROP_PATH" ]; then
+      echo "Patching build.prop at $BUILD_PROP_PATH"
+      debugfs -R "dump $BUILD_PROP_PATH data/iso-build/build.prop" data/iso-build/system.img >/dev/null 2>&1
       printf '\n# StackLinux software graphics profile\nro.kernel.qemu=1\nqemu.gles=2\n' >> data/iso-build/build.prop
-      debugfs -w -R "rm /system/build.prop" data/iso-build/system.img >/dev/null 2>&1
-      debugfs -w -R "write data/iso-build/build.prop /system/build.prop" data/iso-build/system.img >/dev/null 2>&1
+      debugfs -w -R "rm $BUILD_PROP_PATH" data/iso-build/system.img >/dev/null 2>&1
+      debugfs -w -R "write data/iso-build/build.prop $BUILD_PROP_PATH" data/iso-build/system.img >/dev/null 2>&1
+    else
+      echo "WARNING: build.prop not found at /build.prop or /system/build.prop; skipping graphics patch."
     fi
     truncate -s 3200M data/system/sysdisk.img
     mkfs.ext4 -q -F -L stacklinux-sys data/system/sysdisk.img

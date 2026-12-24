@@ -18,6 +18,7 @@
 #include "json.hpp"
 #include "keymap.hpp"
 #include "png.hpp"
+#include "renderer.hpp"
 #include "util.hpp"
 
 using namespace sl;
@@ -249,6 +250,8 @@ struct Instance {
   std::atomic<bool> display_on{false};
   std::string state = "stopped";  // stopped|starting|booting|online|error
   std::string last_error;
+  std::string renderer_used;
+  bool software_fallback = false, renderer_fallback_attempted = false;
   pid_t qemu_pid = 0;
   int64_t start_ms = 0, boot_ms = 0;
   bool boot_completed = false;
@@ -289,7 +292,8 @@ struct Instance {
     json j{{"id", id}, {"name", name}, {"state", state}, {"error", last_error},
            {"backend", backend},
            {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width}, {"height", height}, {"dpi", dpi},
-           {"renderer", renderer}, {"gpu", gpu_used}, {"accel", accel_used}, {"display_path", display_path}, {"adb_port", adb_port},
+           {"renderer", (renderer_used.empty() || state == "stopped") ? renderer : renderer_used},
+           {"gpu", gpu_used}, {"accel", accel_used}, {"display_path", display_path}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
@@ -323,6 +327,16 @@ struct Recorder {
 };
 
 static std::string qemu_bin() { return g_sys + "/usr/bin/qemu-system-x86_64"; }
+
+static const std::string& qemu_device_help() {
+  static std::once_flag once;
+  static std::string output;
+  std::call_once(once, []() {
+    auto result = run({qemu_bin(), "-device", "help"}, 10000);
+    if (!result.timed_out && result.exit_code == 0) output = result.out + "\n" + result.err;
+  });
+  return output;
+}
 
 static void display_flow(Instance* I);
 static void tick_flow(Instance* I);
@@ -407,21 +421,28 @@ static void boot_flow(Instance* I) {
   bool kvm = exists("/dev/kvm");
   bool render = exists("/dev/dri/renderD128");
   std::string accel = kvm ? "kvm" : "tcg";
-  // GPU selection: "auto" uses the host render node (virtio-vga-gl) when one exists,
-  // otherwise falls back to the software 2D vmware-svga adapter.
+  const std::string& device_help = qemu_device_help();
+  std::string renderer = I->software_fallback
+                             ? "software"
+                             : select_qemu_renderer(I->renderer, render, device_help);
+  if (!I->software_fallback && I->renderer != "software" && I->renderer != "virtio" &&
+      renderer == "software" && !qemu_has_virtio_vga_gl(device_help))
+    logmsg("[" + I->id + "] QEMU device help lacks virtio-vga-gl; using software renderer");
   std::string gpu = "-device vmware-svga";
   std::string gpu_desc = "vmware-svga (software 2D)";
-  if (render && I->renderer != "software") {
-    if (I->renderer == "virtio") {
-      gpu = "-device virtio-vga";
-      gpu_desc = "virtio-vga (software 2D, render node present)";
-    } else {
-      gpu = "-device virtio-vga-gl";
-      gpu_desc = "virtio-vga-gl (host GPU via /dev/dri/renderD128)";
-    }
+  if (renderer == "virtio") {
+    gpu = "-device virtio-vga";
+    gpu_desc = "virtio-vga (software 2D)";
+  } else if (renderer == "virgl") {
+    gpu = "-device virtio-vga-gl";
+    gpu_desc = "virtio-vga-gl (host GPU via /dev/dri/renderD128)";
   }
-  I->accel_used = accel;
-  I->gpu_used = gpu_desc;
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->renderer_used = renderer;
+    I->accel_used = accel;
+    I->gpu_used = gpu_desc;
+  }
   std::string kernel = g_home + "/system/kernel", initrd = g_home + "/system/initrd.img",
               sysdisk = g_home + "/system/sysdisk.img";
   std::string append = "root=/dev/ram0 androidboot.hardware=android_x86_64 SRC= DATA=vda SETUPWIZARD=0 "
@@ -448,11 +469,54 @@ static void boot_flow(Instance* I) {
   argv.insert(argv.end(), {"-qmp", "unix:" + rd + "/qmp.sock,server=on,wait=off",
                            "-serial", "unix:" + rd + "/serial.sock,server=on,wait=off",
                            "-monitor", "none", "-pidfile", rd + "/vm.pid", "-daemonize"});
+  auto retry_with_software = [&](const std::string& reason) {
+    if (renderer == "software" || I->renderer_fallback_attempted) return false;
+    logmsg("[" + I->id + "] renderer " + renderer + " failed (" + reason +
+           "); retrying with software");
+    I->renderer_fallback_attempted = true;
+    I->software_fallback = true;
+    I->display_on = false;
+    I->running = false;
+    pid_t pid = I->qemu_pid;
+    if (pid <= 0) {
+      std::string pid_file = read_file(rd + "/vm.pid");
+      pid = (pid_t)atoi(pid_file.c_str());
+    }
+    if (proc_alive(pid)) {
+      kill(pid, SIGKILL);
+      for (int i = 0; i < 20 && proc_alive(pid); ++i) usleep(50000);
+    }
+    if (I->disp_thr.joinable()) I->disp_thr.join();
+    if (I->tick_thr.joinable()) I->tick_thr.join();
+    if (!I->adb.serial.empty()) I->adb.disconnect(I->adb.serial);
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->qemu_pid = 0;
+      I->state = "starting";
+      I->last_error.clear();
+      I->boot_completed = false;
+      I->renderer_used = "software";
+      I->gpu_used = "vmware-svga (software 2D)";
+    }
+    {
+      std::lock_guard<std::mutex> lk(I->frame_mu);
+      I->rgba.clear();
+      I->fw = I->fh = 0;
+      I->fseq = 0;
+    }
+    I->running = true;
+    boot_flow(I);
+    return true;
+  };
   logmsg("[" + I->id + "] starting qemu (" + accel + ", " + gpu + ", " + std::to_string(I->cpus) + " vcpu, " +
          std::to_string(I->mem_mb) + " MB)");
   auto qr = run(argv, 30000);
   if (qr.exit_code != 0) {
     std::string e = trim(qr.err);
+    if (renderer != "software" && renderer_start_error(e) && retry_with_software(e)) return;
+    std::string pid_file = read_file(rd + "/vm.pid");
+    pid_t failed_pid = (pid_t)atoi(pid_file.c_str());
+    if (proc_alive(failed_pid)) kill(failed_pid, SIGKILL);
     setstate("error", "qemu failed to start: " + e);
     I->running = false;
     return;
@@ -480,6 +544,19 @@ static void boot_flow(Instance* I) {
       I->qemu_pid = 0;
     }
     I->running = false;
+  };
+  int64_t next_renderer_check = now_ms();
+  auto check_renderer_logs = [&]() {
+    if (renderer == "software" || now_ms() < next_renderer_check) return false;
+    next_renderer_check = now_ms() + 10000;
+    auto logs = I->adb.shell("logcat -d -t 500", 10000);
+    std::string message = logs.out + "\n" + logs.err;
+    if (!renderer_start_error(message)) return false;
+    if (retry_with_software(message.find("gralloc-alloc is missing") != std::string::npos
+                                ? "guest reports gralloc-alloc is missing"
+                                : "guest reports a graphics allocation failure"))
+      return true;
+    return false;
   };
   if (!shell_ok) {
     fail(qemu_alive() ? "guest serial console did not come up" : "qemu process exited during boot");
@@ -516,6 +593,7 @@ static void boot_flow(Instance* I) {
   // Wait for boot completion.
   int64_t boot_end = now_ms() + 5400000;
   while (I->running && now_ms() < boot_end) {
+    if (check_renderer_logs()) return;
     auto r = I->adb.shell("getprop sys.boot_completed", 30000);
     if (trim(r.out) == "1") {
       std::lock_guard<std::mutex> lk(I->mu);
@@ -580,6 +658,7 @@ static void boot_flow(Instance* I) {
   while (I->running) {
     sleep(6);
     if (!I->running) break;
+    if (check_renderer_logs()) return;
     if (!proc_alive(I->qemu_pid)) {
       logmsg("[" + I->id + "] qemu process " + std::to_string((int64_t)I->qemu_pid) +
              " is gone; instance marked offline");
@@ -966,6 +1045,8 @@ static bool start_instance(Instance* I) {
   I->running = true;
   I->display_on = false;
   I->boot_completed = false;
+  I->software_fallback = false;
+  I->renderer_fallback_attempted = false;
   I->last_error.clear();
   I->start_ms = wall_ms();
   I->boot_ms = 0;
@@ -975,6 +1056,7 @@ static bool start_instance(Instance* I) {
   {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "starting";
+    I->renderer_used.clear();
     I->display_path = "none";
   }
   if (I->backend == "waydroid") I->boot_thr = std::thread([I]() { waydroid_flow(I); });
