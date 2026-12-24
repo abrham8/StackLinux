@@ -1,6 +1,7 @@
 // StackLinux daemon - minimal HTTP/1.1 JSON server.
 #pragma once
 #include "util.hpp"
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -66,6 +67,7 @@ class HttpServer {
       socklen_t cl = sizeof(ca);
       int c = accept(fd_, (sockaddr*)&ca, &cl);
       if (c < 0) { if (errno == EINTR) continue; break; }
+      fcntl(c, F_SETFD, FD_CLOEXEC);
       std::thread([this, c]() { handle(c); }).detach();
     }
   }

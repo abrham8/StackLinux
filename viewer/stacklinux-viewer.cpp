@@ -23,6 +23,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include "keymap_profile.hpp"
+#include "own_window_geometry.hpp"
 #include "../daemon/src/frame_shm.hpp"
 #include <poll.h>
 #include <sys/mman.h>
@@ -47,6 +48,7 @@ static std::string g_package;
 static std::string g_profile_path;
 static sl::KeymapProfile g_profile;
 static bool g_editing = false;
+static bool g_own_window = false;
 static bool g_aim_active = false;
 static double g_aim_x = 0.5, g_aim_y = 0.5;
 static int g_selected = -1;
@@ -323,14 +325,21 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     if (a == "--instance" && i + 1 < argc) g_inst = argv[++i];
     else if (a == "--package" && i + 1 < argc) g_package = argv[++i];
+    else if (a == "--own-window") g_own_window = true;
     else if (a == "--host" && i + 1 < argc) g_host = argv[++i];
     else if (a == "--port" && i + 1 < argc) g_port = atoi(argv[++i]);
     else if (a == "--title" && i + 1 < argc) title = argv[++i];
     else if (a == "--help") {
-      printf("usage: stacklinux-viewer --instance <id> [--package <package>] [--host 127.0.0.1] [--port 19400] [--title <t>]\n");
+      printf("usage: stacklinux-viewer --instance <id> [--package <package>] [--own-window] [--host 127.0.0.1] [--port 19400] [--title <t>]\n");
       return 0;
     }
   }
+  if (g_own_window && !sl::valid_package(g_package)) {
+    fprintf(stderr, "stacklinux-viewer: --own-window requires a valid --package\n");
+    return 2;
+  }
+  sl::OwnWindowGeometry geometry;
+  if (g_own_window) sl::load_own_window_geometry(g_package, geometry);
   if (!g_package.empty() && sl::valid_package(g_package)) {
     g_profile.package = g_package;
     g_profile_path = sl::keymap_profile_path(g_package);
@@ -344,10 +353,19 @@ int main(int argc, char** argv) {
     return 1;
   }
   int scr = DefaultScreen(dpy);
-  int w = 1024, h = 768;
-  Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 20, 20, w, h, 1,
+  int w = g_own_window ? geometry.width : 1024;
+  int h = g_own_window ? geometry.height : 768;
+  int x = g_own_window ? geometry.x : 20;
+  int y = g_own_window ? geometry.y : 20;
+  Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), x, y, w, h, 1,
                                    BlackPixel(dpy, scr), BlackPixel(dpy, scr));
   XStoreName(dpy, win, title.c_str());
+  if (g_own_window) {
+    XClassHint class_hint;
+    class_hint.res_name = const_cast<char*>("stacklinux-app");
+    class_hint.res_class = const_cast<char*>("StackLinuxApp");
+    XSetClassHint(dpy, win, &class_hint);
+  }
   Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
   XSetWMProtocols(dpy, win, &wm_delete, 1);
   XSelectInput(dpy, win, ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
@@ -542,7 +560,11 @@ int main(int argc, char** argv) {
     double secs = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_t0).count() / 1000.0;
     if (secs < 0.5 || frames == 0) return;
     char t[200];
-    snprintf(t, sizeof(t), "%s  [%dx%d, %.1f fps, %s]", title.c_str(), fw, fh, frames / secs, transport.c_str());
+    if (g_own_window)
+      snprintf(t, sizeof(t), "%s", title.c_str());
+    else
+      snprintf(t, sizeof(t), "%s  [%dx%d, %.1f fps, %s]", title.c_str(), fw, fh,
+               frames / secs, transport.c_str());
     XStoreName(dpy, win, t);
     XFlush(dpy);
     frames = 0;
@@ -559,10 +581,16 @@ int main(int argc, char** argv) {
       XNextEvent(dpy, &ev);
       if (ev.type == ClientMessage && (Atom)ev.xclient.data.l[0] == wm_delete) {
         if (!g_profile_path.empty()) sl::save_keymap_profile(g_profile_path, g_profile);
+        if (g_own_window) sl::save_own_window_geometry(g_package, {x, y, w, h});
         XCloseDisplay(dpy);
         return 0;
       }
       if (ev.type == ConfigureNotify) {
+        if (g_own_window) {
+          Window child = None;
+          XTranslateCoordinates(dpy, win, RootWindow(dpy, scr), 0, 0, &x, &y, &child);
+          sl::save_own_window_geometry(g_package, {x, y, ev.xconfigure.width, ev.xconfigure.height});
+        }
         if (ev.xconfigure.width != w || ev.xconfigure.height != h) {
           w = ev.xconfigure.width; h = ev.xconfigure.height;
           fetch_now = true;
