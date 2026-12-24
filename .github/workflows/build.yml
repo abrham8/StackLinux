@@ -48,3 +48,6 @@ jobs:
           echo "daemon did not answer on port 19400"
           cat "$RUNNER_TEMP/daemon.log"
           exit 1
+
+      - name: Script smoke tests
+        run: bash scripts/smoke-test.sh
