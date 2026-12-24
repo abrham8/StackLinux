@@ -110,7 +110,14 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
   fi
   [ -n "$SEVENZ" ] || { echo "7z not found; install p7zip or use --skip-image with a prepared data/system" >&2; exit 1; }
   mkdir -p data/iso-build
-  (cd data/iso-build && "$SEVENZ" x -y -o. "$ISO" kernel initrd.img ramdisk.img system.sfs >/dev/null)
+  (cd data/iso-build && "$SEVENZ" x -y -o. "$ROOT/$ISO" kernel initrd.img ramdisk.img system.sfs >/dev/null) || {
+    echo "ERROR: 7z could not extract $ISO (tool: $SEVENZ)" >&2
+    ls -l "$ROOT/$ISO" data/iso-build >&2
+    exit 1
+  }
+  for f in kernel initrd.img ramdisk.img system.sfs; do
+    [ -s "data/iso-build/$f" ] || { echo "ERROR: $f missing after ISO extraction" >&2; ls -l data/iso-build >&2; exit 1; }
+  done
   cp -f data/iso-build/kernel data/iso-build/initrd.img data/system/
   if [ ! -f data/system/sysdisk.img ]; then
     rm -rf data/iso-build/sfs data/iso-build/system.img
