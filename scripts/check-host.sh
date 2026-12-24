@@ -104,6 +104,12 @@ else
   line FAIL "X11 headers missing, viewer and launcher cannot build"
   note "Fix: install libx11-dev and libxext-dev."
 fi
+if have pkg-config && pkg-config --exists xft; then
+  line OK "Xft and fontconfig development files present (launcher uses smooth text)"
+else
+  line WARN "Xft/fontconfig development files missing, launcher uses core X11 text"
+  note "Fix: install libxft-dev and libfontconfig1-dev for smooth launcher text."
+fi
 
 # ---------------------------------------------------------------- image tools
 for t in 7z mksquashfs python3; do
