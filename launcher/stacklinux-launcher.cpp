@@ -442,7 +442,7 @@ bool refresh_instances(bool force_apps = false) {
 }
 
 void action_request(const std::string& method, const std::string& path, const std::string& body,
-                    const std::string& action) {
+                    const std::string& action, const std::string& success_message = "") {
   if (g_action_pending) {
     g_status = "Please wait for the current action";
     return;
@@ -453,7 +453,7 @@ void action_request(const std::string& method, const std::string& path, const st
   const std::shared_ptr<ActionResult> result_state = g_action_result;
   const std::string host = g_host;
   const int port = g_port;
-  std::thread([result_state, method, path, body, action, host, port]() {
+  std::thread([result_state, method, path, body, action, success_message, host, port]() {
     std::string message;
     HttpResponse response;
     Json result;
@@ -470,7 +470,9 @@ void action_request(const std::string& method, const std::string& path, const st
           message = error.type == 's' ? error.text : "Request failed";
         } else {
           const Json& state = result.get("state");
-          message = action + (state.type == 's' ? ": " + state.text : " succeeded");
+          message = success_message.empty()
+                        ? action + (state.type == 's' ? ": " + state.text : " succeeded")
+                        : success_message;
         }
       } catch (...) {
         message = "Daemon returned invalid JSON";
@@ -501,10 +503,6 @@ void open_selected_app_window() {
     return;
   }
   const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
-  if (instance.backend != "waydroid") {
-    g_status = "Not supported by this backend (QEMU)";
-    return;
-  }
   if (!g_own_window_mode) {
     g_status = "Enable own-window mode in Settings first";
     return;
@@ -514,10 +512,18 @@ void open_selected_app_window() {
     return;
   }
   const std::string id = url_encode(instance.id);
-  const std::string package = g_apps[static_cast<size_t>(g_selected_app)].package;
-  action_request("POST", "/api/instances/" + id + "/launch",
-                 "{\"package\":\"" + json_escape(package) + "\"}",
-                 "Open " + package + " in its own window");
+  const App& app = g_apps[static_cast<size_t>(g_selected_app)];
+  if (instance.backend == "waydroid") {
+    action_request("POST", "/api/instances/" + id + "/launch",
+                   "{\"package\":\"" + json_escape(app.package) + "\"}",
+                   "Open " + app.package + " in its own window");
+  } else {
+    action_request("POST", "/api/instances/" + id + "/own-window",
+                   "{\"package\":\"" + json_escape(app.package) + "\",\"label\":\"" +
+                       json_escape(app.label) + "\"}",
+                   "Open " + app.label + " in its own window",
+                   "Opened " + app.label + " in its own window");
+  }
 }
 
 void run_viewer() {
@@ -814,8 +820,7 @@ void draw(Display* display, Window window, GC gc, int width, int height, Color b
            g_own_window_mode ? "Own-window apps: On" : "Own-window apps: Off");
     XSetForeground(display, gc, faint.value);
     text(display, window, gc, left + 40, 262,
-         instance && instance->backend == "waydroid" ? "Waydroid supports app windows." :
-                                                       "QEMU shows one shared Android screen.", 48);
+         "Own-window apps work with Waydroid and QEMU.", 48);
   } else {
     int phone_w = std::min(280, right_x - left - 130);
     int phone_h = std::min(440, height - bottom - 190);
@@ -1079,12 +1084,14 @@ int main(int argc, char** argv) {
         } else if (g_tab == 4 && y >= 190 && y <= 220 && x >= left + 40 &&
                  x <= left + 228 && g_selected >= 0) {
           const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
-          if (instance.backend != "waydroid") {
-            g_status = "Not supported by this backend (QEMU)";
-          } else if (!g_own_window_mode) {
+          if (!g_own_window_mode) {
             g_own_window_mode = true;
-            std::string id = url_encode(instance.id);
-            action_request("POST", "/api/instances/" + id + "/freeform", "{}", "Enable own-window apps");
+            if (instance.backend == "waydroid") {
+              std::string id = url_encode(instance.id);
+              action_request("POST", "/api/instances/" + id + "/freeform", "{}", "Enable own-window apps");
+            } else {
+              g_status = "Own-window app launch enabled in launcher";
+            }
           } else {
             g_own_window_mode = false;
             g_status = "Own-window app launch disabled in launcher";

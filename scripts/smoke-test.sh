@@ -73,6 +73,11 @@ done
 pass "free port $PORT"
 
 TMP_HOME="$(mktemp -d)"
+g++ -std=c++17 -O2 -o "$TMP_HOME/own_window_geometry_test" \
+  "$ROOT/viewer/own_window_geometry_test.cpp" || fail "build own-window geometry test"
+"$TMP_HOME/own_window_geometry_test" || fail "own-window geometry test"
+pass "own-window geometry persistence"
+
 API="http://127.0.0.1:$PORT"
 HOME="$TMP_HOME" SL_HOME="$TMP_HOME" "$ROOT/build/stacklinuxd" \
   --root . --home "$TMP_HOME" --port "$PORT" >>"$TMP_HOME/daemon.log" 2>&1 &
@@ -123,3 +128,11 @@ if [[ "$(cat "$TMP_HOME/response.json")" != *'"smoke-test"'* ]]; then
   fail "created instance not listed in /api/instances"
 fi
 pass "created instance present in /api/instances"
+
+code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 5 -X POST \
+  -H 'Content-Type: application/json' -d '{"package":"org.example.game"}' \
+  "$API/api/instances/missing/own-window")"
+if [ "$code" != "404" ] || [[ "$(cat "$TMP_HOME/response.json")" != *'"error":"instance not found"'* ]]; then
+  fail "POST /api/instances/:id/own-window route"
+fi
+pass "POST /api/instances/:id/own-window route"
