@@ -1,0 +1,38 @@
+name: Beta check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  beta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl python3 \
+            libx11-dev libxt-dev libxext-dev libxft-dev libfontconfig1-dev libfreetype-dev \
+            ffmpeg xvfb xdotool
+
+      - name: Host check (report only)
+        run: bash scripts/check-host.sh || true
+
+      - name: One-command install without the image
+        run: bash scripts/install.sh --skip-image
+
+      - name: Smoke test
+        run: bash scripts/smoke-test.sh
+
+      - name: Package beta tarball
+        run: bash scripts/package-beta.sh --no-build
+
+      - name: Upload beta tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: stacklinux-beta
+          path: dist/stacklinux-beta-*.tar.gz
+          if-no-files-found: error
