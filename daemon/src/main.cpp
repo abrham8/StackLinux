@@ -1,5 +1,6 @@
 // StackLinux daemon (stacklinuxd): Android x86_64 instance manager + HTTP JSON API.
 #include <arpa/inet.h>
+#include <cstdlib>
 #include <netinet/in.h>
 #include <set>
 #include <sys/socket.h>
@@ -1035,6 +1036,12 @@ int main(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
   srand((unsigned)time(nullptr));
   int port = 19400;
+  const char* sl_port = getenv("SL_PORT");
+  if (sl_port && *sl_port) {
+    char* end = nullptr;
+    long v = strtol(sl_port, &end, 10);
+    if (end != sl_port && *end == '\0' && v >= 1 && v <= 65535) port = (int)v;
+  }
   g_root = getenv("SL_ROOT") ? getenv("SL_ROOT") : ".";
   g_sys = getenv("SL_SYS") ? getenv("SL_SYS") : g_root + "/.toolchain/sys";
   g_home = getenv("SL_HOME") ? getenv("SL_HOME") : g_root + "/data";
