@@ -1095,18 +1095,22 @@ static void display_flow(Instance* I) {
       if (r == 0) return;
       if (try_vaapi && I->running && I->display_on) {
         logmsg("[" + I->id + "] VAAPI decode failed (" + why + "); restarting scrcpy for software decode");
+        bool input_ready = false;
+        std::string input_error;
         {
           std::lock_guard<std::mutex> lk(I->input_mu);
           I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port,
                         I->width, I->height, I->run_dir() + "/scrcpy.log");
+          input_ready = I->input.mode == "scrcpy";
+          input_error = I->input.last_error;
         }
-        if (I->input.mode == "scrcpy") {
+        if (input_ready) {
           std::string software_why;
           r = stream_loop(I, software_why, "software");
           if (r == 0) return;
           why = "VAAPI failed (" + why + "); software decode failed (" + software_why + ")";
         } else {
-          why += "; could not restart scrcpy for software decode: " + I->input.last_error;
+          why += "; could not restart scrcpy for software decode: " + input_error;
         }
       }
     }
