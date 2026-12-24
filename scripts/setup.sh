@@ -135,15 +135,22 @@ else
 fi
 
 # ---------------------------------------------------------------- 4. build
-say "4/5 build daemon, viewer and launcher"
-if [ ! -s daemon/third_party/json.hpp ]; then
-  curl -fSL -o daemon/third_party/json.hpp \
-    https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp
+if [ "${STACKLINUX_SKIP_BUILD:-0}" != 1 ]; then
+  say "4/5 build daemon, viewer and launcher"
+  if [ ! -s daemon/third_party/json.hpp ]; then
+    curl -fSL -o daemon/third_party/json.hpp \
+      https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp
+  fi
+  make -C daemon >/dev/null
+  VIEWER_XEXT=()
+  if [ -f "$STACKLINUX_SYS/usr/include/X11/extensions/XShm.h" ] ||
+     [ -f /usr/include/X11/extensions/XShm.h ]; then
+    VIEWER_XEXT=(-lXext)
+  fi
+  g++ -std=c++17 -O2 -o build/stacklinux-viewer viewer/stacklinux-viewer.cpp \
+    -I"$STACKLINUX_SYS/usr/include" -L"$STACKLINUX_SYS/usr/lib/x86_64-linux-gnu" -lX11 "${VIEWER_XEXT[@]}" -pthread
+  make -C launcher
 fi
-make -C daemon >/dev/null
-g++ -std=c++17 -O2 -o build/stacklinux-viewer viewer/stacklinux-viewer.cpp \
-  -I"$STACKLINUX_SYS/usr/include" -L"$STACKLINUX_SYS/usr/lib/x86_64-linux-gnu" -lX11 -lXext -pthread
-make -C launcher
 
 # ---------------------------------------------------------------- 5. X11 runtime dir
 say "5/5 Xvfb helper files"
