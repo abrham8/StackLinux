@@ -1,12 +1,18 @@
 // StackLinux daemon (stacklinuxd): Android x86_64 instance manager + HTTP JSON API.
 #include <arpa/inet.h>
+#include <cerrno>
 #include <cstdlib>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <set>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/sysinfo.h>
+#include <sys/wait.h>
 
 #include "adb.hpp"
+#include "frame_shm.hpp"
 #include "http.hpp"
 #include "input.hpp"
 #include "json.hpp"
@@ -20,6 +26,7 @@ using json = nlohmann::json;
 static std::string g_root;   // project root (SL_ROOT)
 static std::string g_home;   // data home (SL_HOME)
 static std::string g_sys;    // toolchain sys root (SL_SYS)
+static int g_daemon_port = 19400;
 static int64_t g_started_ms = wall_ms();
 
 static std::mutex g_log_mu;
@@ -246,6 +253,7 @@ struct Instance {
   int64_t start_ms = 0, boot_ms = 0;
   bool boot_completed = false;
   std::string gpu_used, accel_used;
+  std::string display_path = "none";  // stream | screencap | none
   Adb adb;
   InputChannel input;
   KeymapEngine km;
@@ -253,6 +261,11 @@ struct Instance {
   // frame buffer
   std::mutex frame_mu;
   std::vector<uint8_t> rgba;
+  void* frame_shm = nullptr;
+  size_t frame_shm_size = 0;
+  int frame_shm_fd = -1;
+  uint32_t frame_shm_slot = 0;
+  std::string frame_shm_name;
   int fw = 0, fh = 0;
   uint64_t fseq = 0;
   std::vector<double> frame_ms;
@@ -276,7 +289,7 @@ struct Instance {
     json j{{"id", id}, {"name", name}, {"state", state}, {"error", last_error},
            {"backend", backend},
            {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width}, {"height", height}, {"dpi", dpi},
-           {"renderer", renderer}, {"gpu", gpu_used}, {"accel", accel_used}, {"adb_port", adb_port},
+           {"renderer", renderer}, {"gpu", gpu_used}, {"accel", accel_used}, {"display_path", display_path}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
@@ -551,9 +564,7 @@ static void boot_flow(Instance* I) {
     }
     I->load_keymap();
   }
-  // Start display capture, the input channel and the keymap ticker.
-  I->display_on = true;
-  I->disp_thr = std::thread(display_flow, I);
+  // Start the input channel first: the display stream uses its video half.
   {
     std::lock_guard<std::mutex> lk(I->input_mu);
     I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
@@ -561,6 +572,9 @@ static void boot_flow(Instance* I) {
     logmsg("[" + I->id + "] input channel: " + I->input.mode +
            (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
   }
+  // Start display capture and the keymap ticker.
+  I->display_on = true;
+  I->disp_thr = std::thread(display_flow, I);
   I->tick_thr = std::thread(tick_flow, I);
   // Watchdog: detect a dead QEMU process, keep adb alive and reinitialise input.
   while (I->running) {
@@ -596,21 +610,217 @@ static void boot_flow(Instance* I) {
   }
 }
 
-static void display_flow(Instance* I) {
+static uint64_t rd_be64(const unsigned char* p) {
+  uint64_t v = 0;
+  for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
+  return v;
+}
+static uint32_t rd_be32(const unsigned char* p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static bool have_ffmpeg() {
+  static int cached = -1;
+  if (cached < 0) cached = executable_in_path("ffmpeg") ? 1 : 0;
+  return cached == 1;
+}
+
+static void set_display_path(Instance* I, const std::string& path) {
+  std::lock_guard<std::mutex> lk(I->mu);
+  I->display_path = path;
+}
+
+// Publish one RGBA frame to the shared-memory ring (caller holds frame_mu).
+static void frame_shm_publish(Instance* I, const unsigned char* data, int w, int h) {
+  if (!data || w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
+  size_t slot_bytes = (size_t)w * (size_t)h * 4;
+  size_t total = sizeof(sl::FrameShmHeader) + (size_t)sl::FRAME_SHM_SLOTS * slot_bytes;
+  if (!I->frame_shm || I->frame_shm_size != total) {
+    if (I->frame_shm) { munmap(I->frame_shm, I->frame_shm_size); I->frame_shm = nullptr; }
+    if (I->frame_shm_fd >= 0) { ::close(I->frame_shm_fd); I->frame_shm_fd = -1; }
+    std::string name = sl::frame_shm_name(g_daemon_port, I->id);
+    int fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd < 0) return;
+    if (ftruncate(fd, (off_t)total) != 0) { ::close(fd); return; }
+    void* p = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) { ::close(fd); return; }
+    I->frame_shm_fd = fd;
+    I->frame_shm = p;
+    I->frame_shm_size = total;
+    I->frame_shm_name = name;
+    I->frame_shm_slot = 0;
+    auto* hdr = (sl::FrameShmHeader*)p;
+    memset(hdr, 0, sizeof(*hdr));
+    hdr->header_size = (uint32_t)sizeof(*hdr);
+    hdr->width = (uint32_t)w;
+    hdr->height = (uint32_t)h;
+    hdr->format = 0;
+    hdr->slot_count = sl::FRAME_SHM_SLOTS;
+    hdr->slot_bytes = (uint32_t)slot_bytes;
+    hdr->magic = sl::FRAME_SHM_MAGIC;
+    hdr->version = sl::FRAME_SHM_VERSION;
+    __atomic_store_n(&hdr->seq, (uint64_t)0, __ATOMIC_RELEASE);
+  }
+  auto* hdr = (sl::FrameShmHeader*)I->frame_shm;
+  if (hdr->width != (uint32_t)w || hdr->height != (uint32_t)h) {
+    __atomic_store_n(&hdr->seq, (uint64_t)0, __ATOMIC_RELEASE);
+    hdr->width = (uint32_t)w;
+    hdr->height = (uint32_t)h;
+    hdr->slot_bytes = (uint32_t)slot_bytes;
+    I->frame_shm_slot = 0;
+  }
+  uint32_t s = I->frame_shm_slot & 1u;
+  I->frame_shm_slot = s ^ 1u;
+  unsigned char* base = (unsigned char*)I->frame_shm + sizeof(sl::FrameShmHeader);
+  memcpy(base + (size_t)s * slot_bytes, data, slot_bytes);
+  __atomic_store_n(&hdr->slot, s, __ATOMIC_RELAXED);
+  uint64_t seq = __atomic_add_fetch(&hdr->seq, (uint64_t)1, __ATOMIC_RELEASE);
+  __atomic_store_n(&hdr->slot_seq[s], seq, __ATOMIC_RELEASE);
+}
+
+static void frame_shm_clear(Instance* I) {
+  if (!I->frame_shm) return;
+  auto* hdr = (sl::FrameShmHeader*)I->frame_shm;
+  __atomic_store_n(&hdr->seq, (uint64_t)0, __ATOMIC_RELEASE);
+  hdr->width = 0;
+  hdr->height = 0;
+}
+
+// Read exactly n bytes from the scrcpy video stream. Returns false on EOF/error,
+// when the instance stops, or after deadline_ms (0 means no deadline).
+static bool stream_read_exact(Instance* I, char* out, size_t n, int64_t deadline_ms) {
+  size_t got = 0;
+  while (got < n) {
+    if (!I->running || !I->display_on) return false;
+    if (deadline_ms > 0 && wall_ms() > deadline_ms) return false;
+    ssize_t k = I->input.read_video(out + got, n - got);
+    if (k > 0) { got += (size_t)k; continue; }
+    if (k == 0) return false;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) { usleep(5 * 1000); continue; }
+    usleep(5 * 1000);
+  }
+  return true;
+}
+
+struct StreamWriterCtx {
+  Instance* inst;
+  int in_fd;
+  std::atomic<bool>* stop;
+};
+
+// Parse scrcpy packets from the video socket and write H.264 payloads to ffmpeg.
+static void stream_writer(StreamWriterCtx ctx) {
+  std::vector<char> hdr(12);
+  std::vector<char> buf(65536);
+  while (!ctx.stop->load() && ctx.inst->running && ctx.inst->display_on) {
+    if (!stream_read_exact(ctx.inst, hdr.data(), 12, 0)) break;
+    uint32_t size = rd_be32((const unsigned char*)hdr.data() + 8);
+    if (size == 0) continue;
+    if (size > (32u << 20)) break;
+    size_t left = size;
+    bool failed = false;
+    while (left > 0) {
+      if (ctx.stop->load()) return;
+      size_t want = std::min(left, buf.size());
+      if (!stream_read_exact(ctx.inst, buf.data(), want, 0)) { failed = true; break; }
+      size_t off = 0;
+      while (off < want) {
+        ssize_t w = write(ctx.in_fd, buf.data() + off, want - off);
+        if (w > 0) { off += (size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        failed = true;
+        break;
+      }
+      if (failed) break;
+      left -= want;
+    }
+    if (failed) break;
+  }
+}
+
+// Real-time path: scrcpy H.264 stream -> ffmpeg decoder -> RGBA frames.
+// Returns 0 when the instance stopped, 1 when the stream failed (caller falls back).
+static int stream_loop(Instance* I, std::string& why) {
+  unsigned char meta[69];
+  if (!stream_read_exact(I, (char*)meta, sizeof(meta), wall_ms() + 4000)) {
+    why = "scrcpy video header timeout";
+    return 1;
+  }
+  int vw = ((int)meta[65] << 8) | meta[66];
+  int vh = ((int)meta[67] << 8) | meta[68];
+  if (vw < 16 || vh < 16 || vw > 4096 || vh > 4096) {
+    why = "bad scrcpy video header";
+    return 1;
+  }
+  int in_pipe[2], out_pipe[2];
+  if (pipe(in_pipe) != 0) { why = "pipe failed"; return 1; }
+  if (pipe(out_pipe) != 0) { close(in_pipe[0]); close(in_pipe[1]); why = "pipe failed"; return 1; }
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
+    why = "fork failed";
+    return 1;
+  }
+  if (pid == 0) {
+    dup2(in_pipe[0], STDIN_FILENO);
+    dup2(out_pipe[1], STDOUT_FILENO);
+    close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
+    int lf = open((I->run_dir() + "/ffmpeg.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (lf >= 0) { dup2(lf, STDERR_FILENO); close(lf); }
+    execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-analyzeduration", "0",
+           "-f", "h264", "-i", "pipe:0",
+           "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
+    _exit(127);
+  }
+  close(in_pipe[0]);
+  close(out_pipe[1]);
+  std::atomic<bool> stop_writer{false};
+  StreamWriterCtx ctx{I, in_pipe[1], &stop_writer};
+  std::thread writer(stream_writer, ctx);
+
+  size_t frame_size = (size_t)vw * (size_t)vh * 4;
+  std::vector<unsigned char> frame_buf(frame_size);
+  size_t got = 0;
+  int64_t first_deadline = wall_ms() + 8000;
+  int64_t last_ms = 0;
+  bool first = true;
+  why.clear();
   while (I->running && I->display_on) {
-    bool ok = false;
-    int64_t t0 = now_ms();
-    std::string raw = I->adb.exec_out("screencap", 90000, &ok);
-    int64_t dt = now_ms() - t0;
-    if (ok && raw.size() >= 16) {
-      uint32_t w, h, fmt;
-      memcpy(&w, raw.data(), 4); memcpy(&h, raw.data() + 4, 4); memcpy(&fmt, raw.data() + 8, 4);
-      size_t need = 16 + (size_t)w * h * 4;
-      if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && raw.size() >= need && (fmt == 1 || fmt == 2)) {
-        std::lock_guard<std::mutex> lk(I->frame_mu);
-        I->rgba.assign(raw.begin() + 16, raw.begin() + 16 + (long)((size_t)w * h * 4));
-        I->fw = (int)w; I->fh = (int)h; I->fseq++;
-        I->frame_ms.push_back((double)dt);
+    struct pollfd pf{out_pipe[0], POLLIN, 0};
+    int pr = poll(&pf, 1, 100);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      why = "poll failed";
+      break;
+    }
+    if (pr == 0) {
+      if (first && wall_ms() > first_deadline) { why = "no decoded frames"; break; }
+      continue;
+    }
+    if (pf.revents & (POLLERR | POLLNVAL)) { why = "decoder pipe error"; break; }
+    ssize_t k = read(out_pipe[0], frame_buf.data() + got, frame_size - got);
+    if (k < 0) {
+      if (errno == EINTR) continue;
+      why = "decoder read error";
+      break;
+    }
+    if (k == 0) {
+      why = first ? "ffmpeg decoder exited before first frame" : "ffmpeg decoder exited";
+      break;
+    }
+    got += (size_t)k;
+    if (got < frame_size) continue;
+    got = 0;
+    int64_t now = wall_ms();
+    {
+      std::lock_guard<std::mutex> lk(I->frame_mu);
+      I->rgba.assign(frame_buf.begin(), frame_buf.end());
+      I->fw = vw; I->fh = vh; I->fseq++;
+      frame_shm_publish(I, I->rgba.data(), vw, vh);
+      if (!first) {
+        double dt = (double)(now - last_ms);
+        if (dt <= 0) dt = 1;
+        I->frame_ms.push_back(dt);
         if (I->frame_ms.size() > 90) I->frame_ms.erase(I->frame_ms.begin());
         double sum = 0; for (double v : I->frame_ms) sum += v;
         I->avg_frame_ms = sum / I->frame_ms.size();
@@ -618,13 +828,84 @@ static void display_flow(Instance* I) {
         std::sort(sorted.begin(), sorted.end());
         I->p95_frame_ms = sorted[(size_t)(sorted.size() * 0.95) >= sorted.size() ? sorted.size() - 1 : (size_t)(sorted.size() * 0.95)];
         I->fps = I->avg_frame_ms > 0 ? 1000.0 / I->avg_frame_ms : 0;
-        I->last_frame_wall = wall_ms();
       }
-    } else {
-      usleep(700 * 1000);
+      I->last_frame_wall = now;
     }
-    usleep(30 * 1000);
+    last_ms = now;
+    if (first) {
+      first = false;
+      set_display_path(I, "stream");
+      logmsg("[" + I->id + "] display path: stream (scrcpy video + ffmpeg h264, " +
+             std::to_string(vw) + "x" + std::to_string(vh) + ")");
+    }
   }
+  bool stopped = !I->running || !I->display_on;
+  stop_writer = true;
+  close(in_pipe[1]);
+  kill(pid, SIGTERM);
+  close(out_pipe[0]);
+  if (writer.joinable()) writer.join();
+  int wst = 0;
+  waitpid(pid, &wst, 0);
+  if (stopped) return 0;
+  if (why.empty()) why = "stream stopped unexpectedly";
+  return 1;
+}
+
+static bool capture_screencap(Instance* I) {
+  bool ok = false;
+  int64_t t0 = now_ms();
+  std::string raw = I->adb.exec_out("screencap", 90000, &ok);
+  int64_t dt = now_ms() - t0;
+  if (!ok || raw.size() < 16) return false;
+  uint32_t w, h, fmt;
+  memcpy(&w, raw.data(), 4); memcpy(&h, raw.data() + 4, 4); memcpy(&fmt, raw.data() + 8, 4);
+  size_t need = 16 + (size_t)w * h * 4;
+  if (w == 0 || h == 0 || w > 4096 || h > 4096 || raw.size() < need || (fmt != 1 && fmt != 2)) return false;
+  std::lock_guard<std::mutex> lk(I->frame_mu);
+  I->rgba.assign(raw.begin() + 16, raw.begin() + 16 + (long)((size_t)w * h * 4));
+  I->fw = (int)w; I->fh = (int)h; I->fseq++;
+  frame_shm_publish(I, I->rgba.data(), (int)w, (int)h);
+  I->frame_ms.push_back((double)dt);
+  if (I->frame_ms.size() > 90) I->frame_ms.erase(I->frame_ms.begin());
+  double sum = 0; for (double v : I->frame_ms) sum += v;
+  I->avg_frame_ms = sum / I->frame_ms.size();
+  std::vector<double> sorted = I->frame_ms;
+  std::sort(sorted.begin(), sorted.end());
+  I->p95_frame_ms = sorted[(size_t)(sorted.size() * 0.95) >= sorted.size() ? sorted.size() - 1 : (size_t)(sorted.size() * 0.95)];
+  I->fps = I->avg_frame_ms > 0 ? 1000.0 / I->avg_frame_ms : 0;
+  I->last_frame_wall = wall_ms();
+  return true;
+}
+
+static void screencap_loop(Instance* I) {
+  while (I->running && I->display_on) {
+    if (!capture_screencap(I)) usleep(700 * 1000);
+  }
+}
+
+static void display_flow(Instance* I) {
+  const char* env = getenv("SL_DISPLAY");
+  std::string pref = (env && *env) ? env : "stream";
+  if (pref != "screencap") {
+    std::string why;
+    if (I->input.mode != "scrcpy") {
+      why = "input channel is " + I->input.mode;
+    } else if (!have_ffmpeg()) {
+      why = "ffmpeg not found in PATH";
+    } else {
+      // Put one screencap frame on screen first so the viewer never starts black
+      // while ffmpeg probes the H.264 stream.
+      if (!capture_screencap(I)) usleep(100 * 1000);
+      int r = stream_loop(I, why);
+      if (r == 0) return;
+    }
+    logmsg("[" + I->id + "] display stream unavailable (" + why + "); falling back to screencap");
+  }
+  set_display_path(I, "screencap");
+  logmsg("[" + I->id + "] display path: screencap" +
+         (pref == "screencap" ? std::string(" (SL_DISPLAY=screencap)") : std::string(" (fallback)")));
+  screencap_loop(I);
 }
 
 static void tick_flow(Instance* I) {
@@ -656,6 +937,7 @@ static void stop_instance(Instance* I) {
   if (I->boot_thr.joinable()) I->boot_thr.join();
   if (I->disp_thr.joinable()) I->disp_thr.join();
   if (I->tick_thr.joinable()) I->tick_thr.join();
+  frame_shm_clear(I);
   if (proc_alive(I->qemu_pid)) {
     sleep(1);
     kill(I->qemu_pid, SIGKILL);
@@ -664,6 +946,7 @@ static void stop_instance(Instance* I) {
   std::lock_guard<std::mutex> lk(I->mu);
   I->qemu_pid = 0;
   I->state = "stopped";
+  I->display_path = "none";
   I->boot_completed = false;
   if (was) logmsg("[" + I->id + "] stopped");
 }
@@ -692,6 +975,7 @@ static bool start_instance(Instance* I) {
   {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "starting";
+    I->display_path = "none";
   }
   if (I->backend == "waydroid") I->boot_thr = std::thread([I]() { waydroid_flow(I); });
   else I->boot_thr = std::thread([I]() { boot_flow(I); });
@@ -737,6 +1021,15 @@ static void load_instances() {
 static std::shared_ptr<Instance> get_inst(const std::string& id) {
   auto it = g_inst.find(id);
   return it == g_inst.end() ? nullptr : it->second;
+}
+static std::string active_display_path() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (auto& kv : g_inst) {
+    std::lock_guard<std::mutex> l2(kv.second->mu);
+    if (kv.second->display_path != "" && kv.second->display_path != "none") return kv.second->display_path;
+  }
+  const char* e = getenv("SL_DISPLAY");
+  return (e && std::string(e) == "screencap") ? "screencap" : "stream";
 }
 static json err_json(const std::string& msg, int code = 400) {
   return json{{"error", msg}, {"ok", false}, {"_status", code}};
@@ -1004,7 +1297,7 @@ static json do_benchmark(const std::string& id, int seconds) {
   j["display"] = {{"frames", frames}, {"seconds", (f1 - f0) / 1000.0},
                   {"fps", frames * 1000.0 / std::max<int64_t>(1, f1 - f0)},
                   {"avg_frame_ms", I->avg_frame_ms}, {"p95_frame_ms", I->p95_frame_ms},
-                  {"pipeline", "adb exec-out screencap (software fallback)"}};
+                  {"pipeline", I->display_path == "stream" ? "scrcpy video stream + ffmpeg h264" : "adb exec-out screencap (software fallback)"}, {"display_path", I->display_path}};
   // Input sample: 12 raw taps, measure host-side injection and keymap processing.
   std::vector<double> inj, proc;
   for (int i = 0; i < 12; i++) {
@@ -1042,6 +1335,7 @@ int main(int argc, char** argv) {
     long v = strtol(sl_port, &end, 10);
     if (end != sl_port && *end == '\0' && v >= 1 && v <= 65535) port = (int)v;
   }
+  g_daemon_port = port;
   g_root = getenv("SL_ROOT") ? getenv("SL_ROOT") : ".";
   g_sys = getenv("SL_SYS") ? getenv("SL_SYS") : g_root + "/.toolchain/sys";
   g_home = getenv("SL_HOME") ? getenv("SL_HOME") : g_root + "/data";
@@ -1068,7 +1362,7 @@ int main(int argc, char** argv) {
   srv.route("GET", "/api/status", [&](const HttpReq&) {
     json j{{"ok", true}, {"name", "stacklinuxd"}, {"version", "1.0.0"}, {"pid", getpid()},
            {"uptime_s", (wall_ms() - g_started_ms) / 1000}, {"rss_kb", proc_rss_kb(getpid())},
-           {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
+           {"display_path", active_display_path()}, {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
     return from_json(j);
   });
 
@@ -1600,7 +1894,10 @@ int main(int argc, char** argv) {
     new std::thread([]() {
       sleep(1);
       std::lock_guard<std::mutex> lk(g_mu);
-      for (auto& kv : g_inst) stop_instance(kv.second.get());
+      for (auto& kv : g_inst) {
+        stop_instance(kv.second.get());
+        if (!kv.second->frame_shm_name.empty()) shm_unlink(kv.second->frame_shm_name.c_str());
+      }
       _exit(0);
     });
     return from_json(json{{"ok", true}});

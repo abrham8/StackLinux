@@ -58,8 +58,12 @@ if [ ! -x "$ROOT/build/stacklinux-viewer" ]; then
       X11_LDFLAGS="-L$X11_PREFIX/usr/lib/x86_64-linux-gnu"
     fi
     mkdir -p "$ROOT/build"
+    X11_XEXT=""
+    if [ -f "$X11_PREFIX/usr/include/X11/extensions/XShm.h" ] || [ -f /usr/include/X11/extensions/XShm.h ]; then
+      X11_XEXT="-lXext"
+    fi
     if ! g++ -std=c++17 -O2 $X11_CFLAGS -o "$ROOT/build/stacklinux-viewer" \
-      "$ROOT/viewer/stacklinux-viewer.cpp" $X11_LDFLAGS -lX11 -pthread >/dev/null 2>&1; then
+      "$ROOT/viewer/stacklinux-viewer.cpp" $X11_LDFLAGS -lX11 $X11_XEXT -pthread >/dev/null 2>&1; then
       fail "build viewer"
     fi
   fi

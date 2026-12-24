@@ -158,10 +158,24 @@ if [ "$INITIAL_DAEMON" = 0 ]; then
 fi
 if [ "$INITIAL_VIEWER" = 0 ]; then
   mkdir -p "$ROOT/bin"
+  VIEWER_CFLAGS=()
+  VIEWER_LDFLAGS=()
+  VIEWER_XEXT=()
+  X11_PREFIX="${STACKLINUX_SYS:-$ROOT/.toolchain/sys}"
+  if [ -f "$X11_PREFIX/usr/include/X11/Xlib.h" ]; then
+    VIEWER_CFLAGS=(-I"$X11_PREFIX/usr/include")
+    VIEWER_LDFLAGS=(-L"$X11_PREFIX/usr/lib/x86_64-linux-gnu")
+  fi
+  if [ -f "$X11_PREFIX/usr/include/X11/extensions/XShm.h" ] ||
+     [ -f /usr/include/X11/extensions/XShm.h ]; then
+    VIEWER_XEXT=(-lXext)
+  fi
   if [ "$QUIET" = 1 ]; then
-    g++ -std=c++17 -O2 viewer/stacklinux-viewer.cpp -lX11 -pthread -o bin/stacklinux-viewer >/dev/null
+    g++ -std=c++17 -O2 "${VIEWER_CFLAGS[@]}" viewer/stacklinux-viewer.cpp \
+      "${VIEWER_LDFLAGS[@]}" -lX11 "${VIEWER_XEXT[@]}" -pthread -o bin/stacklinux-viewer >/dev/null
   else
-    g++ -std=c++17 -O2 viewer/stacklinux-viewer.cpp -lX11 -pthread -o bin/stacklinux-viewer
+    g++ -std=c++17 -O2 "${VIEWER_CFLAGS[@]}" viewer/stacklinux-viewer.cpp \
+      "${VIEWER_LDFLAGS[@]}" -lX11 "${VIEWER_XEXT[@]}" -pthread -o bin/stacklinux-viewer
   fi
 fi
 if [ "$INITIAL_LAUNCHER" = 0 ]; then
