@@ -38,7 +38,8 @@ downloading the Android image.
   stream cannot start, or `ffmpeg` is missing, it falls back automatically to
   `adb exec-out screencap`. Keyboard, mouse and touch input go through the
   scrcpy control connection. Pick the path with `SL_DISPLAY=stream|screencap`;
-  `/api/status` and instance summaries report the active `display_path`.
+  `/api/status` and instance summaries report the active `display_path` and
+  `decode_mode` (`software`, `vaapi` or `none`).
 - The daemon also publishes each frame in a POSIX shared-memory ring (two
   slots, header with magic, version, size and sequence number, named per port
   and instance). The viewer mmaps it and renders each new frame as fast as the
@@ -71,9 +72,14 @@ They are optional: without them, it builds with the core X11 text renderer.
 
 The `ffmpeg` command (package `ffmpeg` on Debian/Ubuntu) is optional and only
 needed at run time for the fast display stream (about 80 fps at 800x600 on
-this laptop, against about 10 fps for screencap). The build needs no
+the reported laptop, against about 10 fps for screencap). The build needs no
 libavcodec headers. Without `ffmpeg` the daemon logs the reason and uses the
-screencap fallback.
+screencap fallback. `SL_DECODE=auto|software|vaapi` selects the stream decoder
+(default `auto`): auto uses VAAPI when ffmpeg advertises it and
+`/dev/dri/renderD128` exists, then retries with software decoding if VAAPI
+fails. `software` disables hardware decode; `vaapi` requests it but still
+falls back to software on failure. `SL_FFMPEG_THREADS=auto|1|2` selects the
+ffmpeg decoder thread count (default `auto`).
 
 The X11 viewer uses MIT-SHM (`libXext`/`libXext-dev`, header
 `X11/extensions/XShm.h`) when present for faster blits. The build scripts use
@@ -144,8 +150,10 @@ bash scripts/beta-demo.sh <package-name>
 The `--port` flag wins over `SL_PORT`.
 
 Environment variables: `SL_PORT` (default `19400`), `SL_DISPLAY` for the
-daemon display path (`stream` or `screencap`, default `stream`), `SL_CPUS`,
-`SL_MEM` (MB), `SL_RENDERER` (`auto`, `virgl`, `virtio`, `software`). Without
+daemon display path (`stream` or `screencap`, default `stream`), `SL_DECODE`
+(`auto`, `software`, `vaapi`), `SL_FFMPEG_THREADS` (`auto`, `1`, `2`),
+`SL_CPUS`, `SL_MEM` (MB), `SL_RENDERER` (`auto`, `virgl`, `virtio`, `software`).
+Without
 `/dev/kvm` or a GPU node the script warns and still runs in software mode.
 The demo script uses `SL_DISPLAY` as the X display only when it is not
 `stream` or `screencap` (old default `:99`); otherwise it uses `DISPLAY`.
@@ -174,7 +182,7 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances, `display_path` (`stream` or `screencap`) |
+| `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances, `display_path` (`stream` or `screencap`) and active `decode_mode` (`software`, `vaapi` or `none`) |
 | `GET /api/instances` | List instances |
 | `POST /api/instances` | Create an instance (`id`, `cpus`, `mem_mb`, `renderer`, ...) |
 | `GET /api/instances/:id` | One instance and its runtime state |
@@ -210,6 +218,18 @@ New instances use the detected backend by default. Pass `"backend":"qemu"` or
 `"backend":"waydroid"` to `POST /api/instances` to select one explicitly; the
 backend is included in instance summaries and can be changed while stopped.
 Older saved instances remain on QEMU.
+
+## Display benchmark
+
+With the Android system image and QEMU toolchain installed, run
+`sh scripts/bench-display.sh` to start an isolated daemon and measure one
+800x600 and one 1280x720 QEMU instance for 20 seconds each after startup.
+The report includes daemon frame rate, average and p95 frame time, active
+decoder, selected thread count, and daemon/ffmpeg CPU time. Use `--quiet` for
+one result line per resolution. `SL_BENCH_SECONDS` and `SL_BENCH_PORT` override
+the sample duration and daemon port. Compare software thread settings with,
+for example,
+`SL_DECODE=software SL_FFMPEG_THREADS=1 sh scripts/bench-display.sh`.
 
 ## Fast mode (waydroid)
 

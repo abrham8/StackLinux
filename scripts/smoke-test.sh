@@ -223,6 +223,10 @@ http_check() {
 }
 
 http_check "GET /api/status" GET /api/status
+if [[ "$(cat "$TMP_HOME/response.json")" != *'"decode_mode":"none"'* ]]; then
+  fail "GET /api/status decode_mode"
+fi
+pass "GET /api/status decode_mode"
 http_check "GET /api/instances" GET /api/instances
 http_check "POST /api/instances" POST /api/instances '{"name":"smoke-test"}'
 http_check "GET /api/instances after create" GET /api/instances

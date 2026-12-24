@@ -127,6 +127,9 @@ fi
 # ---------------------------------------------------------------- display stream
 if have ffmpeg; then
   line OK "ffmpeg present (real-time scrcpy H.264 stream decode)"
+  if [ -e /dev/dri/renderD128 ] && ffmpeg -hide_banner -hwaccels 2>/dev/null | grep -qx 'vaapi'; then
+    line OK "ffmpeg VAAPI decode available (/dev/dri/renderD128)"
+  fi
 else
   line WARN "ffmpeg missing, display uses the slower screencap fallback (about 10 fps at 800x600)"
   note "Fix: install ffmpeg (no libavcodec headers are needed; the daemon falls back cleanly)."
