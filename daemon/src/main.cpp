@@ -6,11 +6,13 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <set>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/sysinfo.h>
 #include <sys/wait.h>
 
 #include "adb.hpp"
+#include "frame_shm.hpp"
 #include "http.hpp"
 #include "input.hpp"
 #include "json.hpp"
@@ -24,6 +26,7 @@ using json = nlohmann::json;
 static std::string g_root;   // project root (SL_ROOT)
 static std::string g_home;   // data home (SL_HOME)
 static std::string g_sys;    // toolchain sys root (SL_SYS)
+static int g_daemon_port = 19400;
 static int64_t g_started_ms = wall_ms();
 
 static std::mutex g_log_mu;
@@ -258,6 +261,11 @@ struct Instance {
   // frame buffer
   std::mutex frame_mu;
   std::vector<uint8_t> rgba;
+  void* frame_shm = nullptr;
+  size_t frame_shm_size = 0;
+  int frame_shm_fd = -1;
+  uint32_t frame_shm_slot = 0;
+  std::string frame_shm_name;
   int fw = 0, fh = 0;
   uint64_t fseq = 0;
   std::vector<double> frame_ms;
@@ -622,6 +630,62 @@ static void set_display_path(Instance* I, const std::string& path) {
   I->display_path = path;
 }
 
+// Publish one RGBA frame to the shared-memory ring (caller holds frame_mu).
+static void frame_shm_publish(Instance* I, const unsigned char* data, int w, int h) {
+  if (!data || w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
+  size_t slot_bytes = (size_t)w * (size_t)h * 4;
+  size_t total = sizeof(sl::FrameShmHeader) + (size_t)sl::FRAME_SHM_SLOTS * slot_bytes;
+  if (!I->frame_shm || I->frame_shm_size != total) {
+    if (I->frame_shm) { munmap(I->frame_shm, I->frame_shm_size); I->frame_shm = nullptr; }
+    if (I->frame_shm_fd >= 0) { ::close(I->frame_shm_fd); I->frame_shm_fd = -1; }
+    std::string name = sl::frame_shm_name(g_daemon_port, I->id);
+    int fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd < 0) return;
+    if (ftruncate(fd, (off_t)total) != 0) { ::close(fd); return; }
+    void* p = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) { ::close(fd); return; }
+    I->frame_shm_fd = fd;
+    I->frame_shm = p;
+    I->frame_shm_size = total;
+    I->frame_shm_name = name;
+    I->frame_shm_slot = 0;
+    auto* hdr = (sl::FrameShmHeader*)p;
+    memset(hdr, 0, sizeof(*hdr));
+    hdr->header_size = (uint32_t)sizeof(*hdr);
+    hdr->width = (uint32_t)w;
+    hdr->height = (uint32_t)h;
+    hdr->format = 0;
+    hdr->slot_count = sl::FRAME_SHM_SLOTS;
+    hdr->slot_bytes = (uint32_t)slot_bytes;
+    hdr->magic = sl::FRAME_SHM_MAGIC;
+    hdr->version = sl::FRAME_SHM_VERSION;
+    __atomic_store_n(&hdr->seq, (uint64_t)0, __ATOMIC_RELEASE);
+  }
+  auto* hdr = (sl::FrameShmHeader*)I->frame_shm;
+  if (hdr->width != (uint32_t)w || hdr->height != (uint32_t)h) {
+    __atomic_store_n(&hdr->seq, (uint64_t)0, __ATOMIC_RELEASE);
+    hdr->width = (uint32_t)w;
+    hdr->height = (uint32_t)h;
+    hdr->slot_bytes = (uint32_t)slot_bytes;
+    I->frame_shm_slot = 0;
+  }
+  uint32_t s = I->frame_shm_slot & 1u;
+  I->frame_shm_slot = s ^ 1u;
+  unsigned char* base = (unsigned char*)I->frame_shm + sizeof(sl::FrameShmHeader);
+  memcpy(base + (size_t)s * slot_bytes, data, slot_bytes);
+  __atomic_store_n(&hdr->slot, s, __ATOMIC_RELAXED);
+  uint64_t seq = __atomic_add_fetch(&hdr->seq, (uint64_t)1, __ATOMIC_RELEASE);
+  __atomic_store_n(&hdr->slot_seq[s], seq, __ATOMIC_RELEASE);
+}
+
+static void frame_shm_clear(Instance* I) {
+  if (!I->frame_shm) return;
+  auto* hdr = (sl::FrameShmHeader*)I->frame_shm;
+  __atomic_store_n(&hdr->seq, (uint64_t)0, __ATOMIC_RELEASE);
+  hdr->width = 0;
+  hdr->height = 0;
+}
+
 // Read exactly n bytes from the scrcpy video stream. Returns false on EOF/error,
 // when the instance stops, or after deadline_ms (0 means no deadline).
 static bool stream_read_exact(Instance* I, char* out, size_t n, int64_t deadline_ms) {
@@ -752,6 +816,7 @@ static int stream_loop(Instance* I, std::string& why) {
       std::lock_guard<std::mutex> lk(I->frame_mu);
       I->rgba.assign(frame_buf.begin(), frame_buf.end());
       I->fw = vw; I->fh = vh; I->fseq++;
+      frame_shm_publish(I, I->rgba.data(), vw, vh);
       if (!first) {
         double dt = (double)(now - last_ms);
         if (dt <= 0) dt = 1;
@@ -800,6 +865,7 @@ static bool capture_screencap(Instance* I) {
   std::lock_guard<std::mutex> lk(I->frame_mu);
   I->rgba.assign(raw.begin() + 16, raw.begin() + 16 + (long)((size_t)w * h * 4));
   I->fw = (int)w; I->fh = (int)h; I->fseq++;
+  frame_shm_publish(I, I->rgba.data(), (int)w, (int)h);
   I->frame_ms.push_back((double)dt);
   if (I->frame_ms.size() > 90) I->frame_ms.erase(I->frame_ms.begin());
   double sum = 0; for (double v : I->frame_ms) sum += v;
@@ -871,6 +937,7 @@ static void stop_instance(Instance* I) {
   if (I->boot_thr.joinable()) I->boot_thr.join();
   if (I->disp_thr.joinable()) I->disp_thr.join();
   if (I->tick_thr.joinable()) I->tick_thr.join();
+  frame_shm_clear(I);
   if (proc_alive(I->qemu_pid)) {
     sleep(1);
     kill(I->qemu_pid, SIGKILL);
@@ -1268,6 +1335,7 @@ int main(int argc, char** argv) {
     long v = strtol(sl_port, &end, 10);
     if (end != sl_port && *end == '\0' && v >= 1 && v <= 65535) port = (int)v;
   }
+  g_daemon_port = port;
   g_root = getenv("SL_ROOT") ? getenv("SL_ROOT") : ".";
   g_sys = getenv("SL_SYS") ? getenv("SL_SYS") : g_root + "/.toolchain/sys";
   g_home = getenv("SL_HOME") ? getenv("SL_HOME") : g_root + "/data";
@@ -1826,7 +1894,10 @@ int main(int argc, char** argv) {
     new std::thread([]() {
       sleep(1);
       std::lock_guard<std::mutex> lk(g_mu);
-      for (auto& kv : g_inst) stop_instance(kv.second.get());
+      for (auto& kv : g_inst) {
+        stop_instance(kv.second.get());
+        if (!kv.second->frame_shm_name.empty()) shm_unlink(kv.second->frame_shm_name.c_str());
+      }
       _exit(0);
     });
     return from_json(json{{"ok", true}});

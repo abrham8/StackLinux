@@ -118,7 +118,7 @@ if [ ! -s daemon/third_party/json.hpp ]; then
 fi
 make -C daemon >/dev/null
 g++ -std=c++17 -O2 -o build/stacklinux-viewer viewer/stacklinux-viewer.cpp \
-  -I"$STACKLINUX_SYS/usr/include" -L"$STACKLINUX_SYS/usr/lib/x86_64-linux-gnu" -lX11 -pthread
+  -I"$STACKLINUX_SYS/usr/include" -L"$STACKLINUX_SYS/usr/lib/x86_64-linux-gnu" -lX11 -lXext -pthread
 make -C launcher
 
 # ---------------------------------------------------------------- 5. X11 runtime dir

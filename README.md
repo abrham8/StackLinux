@@ -19,6 +19,15 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
   `adb exec-out screencap`. Keyboard, mouse and touch input go through the
   scrcpy control connection. Pick the path with `SL_DISPLAY=stream|screencap`;
   `/api/status` and instance summaries report the active `display_path`.
+- The daemon also publishes each frame in a POSIX shared-memory ring (two
+  slots, header with magic, version, size and sequence number, named per port
+  and instance). The viewer mmaps it and renders each new frame as fast as the
+  pipeline produces it, with no HTTP poll gate. It blits with XShm
+  (`XShmPutImage`) when MIT-SHM is available, otherwise with `XPutImage`. It
+  scales only when the window size differs from the frame size. If shared
+  memory or XShm is unavailable, the viewer falls back to the HTTP `/frame`
+  endpoint. The window title shows the visible fps and transport (`shm` or
+  `http`).
 - Key mapping works: host keys map to taps, swipes, D-pad, mouse-look
   aiming, skillshots, macros and gamepad buttons.
 - Click **Keymap** (or press F2) in the running viewer to add, move, resize and bind controls; profiles are saved per package in `~/.config/stacklinux/keymaps/`.
@@ -45,6 +54,11 @@ needed at run time for the fast display stream (about 80 fps at 800x600 on
 this laptop, against about 10 fps for screencap). The build needs no
 libavcodec headers. Without `ffmpeg` the daemon logs the reason and uses the
 screencap fallback.
+
+The X11 viewer uses MIT-SHM (`libXext`/`libXext-dev`, header
+`X11/extensions/XShm.h`) when present for faster blits. The build scripts use
+the bundled toolchain copy when available; without the header the viewer
+still builds and uses `XPutImage`.
 
 For usable speed:
 
