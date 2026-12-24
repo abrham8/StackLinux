@@ -89,9 +89,16 @@ jobs:
           DISPLAY: ":99"
         run: |
           set -u
-          curl -fsS -m 20 -X POST http://127.0.0.1:19400/api/instances/beta/own-window > logs/own-window.json || true
+          # The endpoint needs a real installed package; Settings ships with Android-x86.
+          curl -sS -m 30 -w '\nhttp=%{http_code}\n' -X POST \
+            -H 'Content-Type: application/json' \
+            -d '{"package":"com.android.settings","label":"Settings"}' \
+            http://127.0.0.1:19400/api/instances/beta/own-window > logs/own-window.json || true
           cat logs/own-window.json || true
-          sleep 5
+          sleep 15
+          curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance-after-window.json || true
+          xdotool search --name 'StackLinux' getwindowname %@ > logs/windows.txt 2>&1 || true
+          cat logs/windows.txt || true
           xwd -root -display :99 -silent -out logs/screen.xwd || true
           if [ -s logs/screen.xwd ]; then convert logs/screen.xwd logs/screen.png || true; rm -f logs/screen.xwd; fi
           ls -l logs
