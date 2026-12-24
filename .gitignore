@@ -20,3 +20,6 @@ __pycache__/
 
 # source tarball for GitHub upload
 sl-src.tgz
+
+# beta tarballs from scripts/package-beta.sh
+dist/
