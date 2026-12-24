@@ -46,7 +46,9 @@ jobs:
           set -u
           export SL_HOME="$PWD/data"
           mkdir -p logs "$SL_HOME"
-          (STACKLINUXD_BIN="$PWD/build/stacklinuxd" nohup bin/stacklinuxd --port 19400 --home "$SL_HOME" >> logs/daemon.out 2>&1 &)
+          # bin/stacklinuxd is a shell wrapper. The git copy may have lost its
+          # executable bit, so start it through bash.
+          (STACKLINUXD_BIN="$PWD/build/stacklinuxd" nohup bash bin/stacklinuxd --port 19400 --home "$SL_HOME" >> logs/daemon.out 2>&1 &)
           for i in $(seq 1 60); do
             curl -fsS -m 2 http://127.0.0.1:19400/api/status >/dev/null 2>&1 && break
             sleep 1
