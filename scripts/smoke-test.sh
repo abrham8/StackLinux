@@ -7,12 +7,29 @@ cd "$ROOT"
 pass() { printf 'PASS: %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
+if ! dry_output="$(bash "$ROOT/scripts/install.sh" --dry-run 2>&1)"; then
+  fail "install dry-run"
+fi
+[[ "$dry_output" == *"Dry run; no files will be changed."* ]] || fail "install dry-run output"
+pass "install --dry-run"
+
+if usage_output="$(bash "$ROOT/scripts/add-app.sh" 2>&1)"; then
+  fail "add-app without arguments should fail"
+fi
+[[ "$usage_output" == "Usage: bash scripts/add-app.sh"* ]] || fail "add-app usage output"
+pass "add-app argument usage"
+
 TMP_HOME=""
 DAEMON_PID=""
+MOCK_PID=""
 cleanup() {
   if [ -n "$DAEMON_PID" ] && kill -0 "$DAEMON_PID" 2>/dev/null; then
     kill "$DAEMON_PID" 2>/dev/null || true
     wait "$DAEMON_PID" 2>/dev/null || true
+  fi
+  if [ -n "$MOCK_PID" ] && kill -0 "$MOCK_PID" 2>/dev/null; then
+    kill "$MOCK_PID" 2>/dev/null || true
+    wait "$MOCK_PID" 2>/dev/null || true
   fi
   if [ -n "$TMP_HOME" ]; then
     rm -rf "$TMP_HOME"
@@ -30,6 +47,15 @@ if [ ! -x "$ROOT/build/stacklinuxd" ]; then
 else
   pass "build daemon (already built)"
 fi
+
+if ! g++ -std=c++17 -o "$ROOT/build/renderer-test" "$ROOT/daemon/test/renderer_test.cpp"; then
+  fail "build renderer test"
+fi
+if ! "$ROOT/build/renderer-test"; then
+  fail "renderer selection without virtio-vga-gl"
+fi
+rm -f "$ROOT/build/renderer-test"
+pass "renderer selection without virtio-vga-gl"
 
 if [ ! -x "$ROOT/build/stacklinux-viewer" ]; then
   if ! make -C "$ROOT/viewer" >/dev/null 2>&1; then
@@ -81,6 +107,79 @@ g++ -std=c++17 -O2 -o "$TMP_HOME/own_window_geometry_test" \
   "$ROOT/viewer/own_window_geometry_test.cpp" || fail "build own-window geometry test"
 "$TMP_HOME/own_window_geometry_test" || fail "own-window geometry test"
 pass "own-window geometry persistence"
+FAKE_APK="$TMP_HOME/not-an-apk.apk"
+printf 'not a zip archive\n' > "$FAKE_APK"
+if bash "$ROOT/scripts/add-app.sh" --instance smoke-test --package com.example.fake "$FAKE_APK" \
+  >"$TMP_HOME/add-app.log" 2>&1; then
+  fail "add-app should reject an invalid APK"
+fi
+grep -q '^Invalid APK:' "$TMP_HOME/add-app.log" || fail "add-app invalid APK error"
+pass "add-app rejects invalid APK before daemon startup"
+
+VALID_APK="$TMP_HOME/fake.apk"
+python3 - "$VALID_APK" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as apk:
+    apk.writestr("AndroidManifest.xml", '<manifest package="com.example.fake"/>')
+PY
+python3 - "$PORT" <<'PY' >"$TMP_HOME/mock-api.log" 2>&1 &
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class API(BaseHTTPRequestHandler):
+    def reply(self, body, code=200):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/api/status":
+            self.reply({"ok": True})
+        elif self.path == "/api/instances/smoke-test":
+            self.reply({"ok": True, "instance": {"state": "online"}})
+        else:
+            self.reply({"error": "not found"}, 404)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        if self.path == "/api/instances/smoke-test/install":
+            self.reply({"ok": True})
+        elif self.path == "/api/instances/smoke-test/launch" and body.get("package") == "com.example.fake":
+            self.reply({"ok": True})
+        else:
+            self.reply({"error": "unexpected request"}, 400)
+
+    def log_message(self, *_):
+        pass
+
+HTTPServer.allow_reuse_address = True
+HTTPServer(("127.0.0.1", int(sys.argv[1])), API).serve_forever()
+PY
+MOCK_PID=$!
+mock_ready=0
+for _ in $(seq 1 20); do
+  if curl -fsS -m 1 -o /dev/null "http://127.0.0.1:$PORT/api/status" 2>/dev/null; then
+    mock_ready=1
+    break
+  fi
+  sleep 0.1
+done
+[ "$mock_ready" = 1 ] || fail "mock API ready"
+if ! SL_PORT="$PORT" bash "$ROOT/scripts/add-app.sh" --instance smoke-test "$VALID_APK" \
+  >"$TMP_HOME/add-app-valid.log" 2>&1; then
+  cat "$TMP_HOME/add-app-valid.log" >&2
+  fail "add-app fake APK flow"
+fi
+grep -q 'Installed com.example.fake' "$TMP_HOME/add-app-valid.log" || fail "add-app install output"
+grep -q 'Launched com.example.fake' "$TMP_HOME/add-app-valid.log" || fail "add-app launch output"
+pass "add-app parses a fake APK and installs/launches through the API"
+kill "$MOCK_PID" 2>/dev/null || true
+wait "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=""
 
 API="http://127.0.0.1:$PORT"
 HOME="$TMP_HOME" SL_HOME="$TMP_HOME" "$ROOT/build/stacklinuxd" \
