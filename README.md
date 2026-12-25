@@ -9,12 +9,14 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.0-beta>
+The current beta is **StackLinux beta 0.1.1**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.1-beta>
 
 Download `stacklinux-beta-20261225.tar.gz` from that release, unpack it and
 follow `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during
 the first setup.
+
+SHA-256: `46b6d37f52ed155d11fca840c61f63c5d01b62783feb20814448e717f60a5e90`
 
 ## Quick start
 
