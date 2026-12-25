@@ -65,6 +65,12 @@ fi
 [[ "$verify_output" == *"own window:"* ]] || fail "verify-beta dry-run output"
 pass "verify-beta --dry-run"
 
+if ! package_output="$(bash "$ROOT/scripts/test-package-beta.sh" --dry-run 2>&1)"; then
+  fail "package beta dry-run"
+fi
+[[ "$package_output" == *"PASS: plan is complete"* ]] || fail "package beta dry-run output"
+pass "test-package-beta --dry-run"
+
 if usage_output="$(bash "$ROOT/scripts/add-app.sh" 2>&1)"; then
   fail "add-app without arguments should fail"
 fi
