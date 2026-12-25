@@ -15,6 +15,7 @@ namespace sl {
 
 inline pid_t spawn_bg(const std::vector<std::string>& argv, const std::string& log_path,
                       const std::map<std::string, std::string>& env = {}) {
+  rotate_log_file(log_path);
   pid_t pid = fork();
   if (pid != 0) return pid;
   setsid();

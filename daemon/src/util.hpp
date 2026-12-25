@@ -103,11 +103,49 @@ inline bool write_file(const std::string& p, const std::string& data) {
   f.write(data.data(), (std::streamsize)data.size());
   return (bool)f;
 }
+inline uint64_t log_max_bytes() {
+  const char* value = getenv("SL_LOG_MAX_MB");
+  if (!value || !*value) return 8u * 1024u * 1024u;
+  char* end = nullptr;
+  unsigned long long mb = strtoull(value, &end, 10);
+  if (end == value || *end != '\0' || mb == 0 || mb > UINT64_MAX / (1024u * 1024u))
+    return 8u * 1024u * 1024u;
+  return mb * 1024u * 1024u;
+}
+inline std::mutex& log_file_mutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+inline bool rotate_log_file_locked(const std::string& p) {
+  struct stat st {};
+  if (stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode) ||
+      static_cast<uint64_t>(st.st_size) <= log_max_bytes())
+    return true;
+  const std::string old = p + ".1";
+  if (rename(p.c_str(), old.c_str()) != 0) return false;
+  int fd = open(p.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd < 0) return false;
+  close(fd);
+  return true;
+}
+inline bool rotate_log_file(const std::string& p) {
+  std::lock_guard<std::mutex> lock(log_file_mutex());
+  return rotate_log_file_locked(p);
+}
 inline bool append_file(const std::string& p, const std::string& data) {
-  std::ofstream f(p, std::ios::binary | std::ios::app);
-  if (!f) return false;
-  f.write(data.data(), (std::streamsize)data.size());
-  return (bool)f;
+  std::lock_guard<std::mutex> lock(log_file_mutex());
+  if (!rotate_log_file_locked(p)) return false;
+  int fd = open(p.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd < 0) return false;
+  size_t written = 0;
+  while (written < data.size()) {
+    ssize_t n = write(fd, data.data() + written, data.size() - written);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) { close(fd); return false; }
+    written += static_cast<size_t>(n);
+  }
+  close(fd);
+  return true;
 }
 inline std::vector<std::string> list_dir(const std::string& p) {
   std::vector<std::string> out;

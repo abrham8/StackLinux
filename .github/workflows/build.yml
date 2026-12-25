@@ -58,6 +58,12 @@ jobs:
       - name: Decoder limit dry run
         run: bash scripts/test-decoder-limit.sh --dry-run
 
+      - name: Log rotation dry run
+        run: bash scripts/test-log-rotate.sh --dry-run
+
+      - name: Log collection dry run
+        run: bash scripts/test-collect-logs.sh --dry-run
+
       - name: Script smoke tests
         run: bash scripts/smoke-test.sh
 
