@@ -84,18 +84,22 @@ jobs:
             exit 1
           fi
 
-      # The daemon starts the input channel right after boot and can wait up to
-      # 90 s for a dropped adb link to come back. Give it that time here, so the
-      # report shows the real input mode instead of stopping the daemon mid-wait.
+      # The daemon starts the input channel right after boot: it can wait 90 s
+      # for a dropped adb link, push the jar to a slow emulated guest and start
+      # the scrcpy server. That took longer than five minutes on a busy runner,
+      # so wait up to 15 minutes and show the [input] progress lines meanwhile.
       - name: Wait for the input channel
         run: |
-          for i in $(seq 1 30); do
+          for i in $(seq 1 90); do
             BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
             MODE="$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("instance",{}).get("input_mode",""))' 2>/dev/null || true)"
             echo "input_mode=${MODE:-unknown} $(date -u +%H:%M:%S)"
             if [ -n "$MODE" ] && [ "$MODE" != none ]; then break; fi
+            if [ $((i % 6)) -eq 0 ]; then tail -5 data/instances/beta/scrcpy.log 2>/dev/null || true; fi
             sleep 10
           done
+          echo "--- scrcpy.log ---"
+          tail -40 data/instances/beta/scrcpy.log 2>/dev/null || true
           curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance-input.json || true
           cat logs/instance-input.json || true
 
