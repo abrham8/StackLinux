@@ -322,7 +322,7 @@ docker run -d --name redroid --privileged \
 - `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
 - `scripts/make-shortcut.sh` — create, list or remove desktop-menu shortcuts.
 - `scripts/own-window.sh` — open an installed app in its own window.
-- `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window).
+- `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096).
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
 - `scripts/start-xvfb.sh` — starts a virtual X display when there is no desktop.
