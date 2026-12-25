@@ -27,6 +27,17 @@ Choose another instance or supply its package name explicitly with
 `bash scripts/install.sh --skip-image` to prepare the tools without
 downloading the Android image.
 
+Check the whole beta in one command (boot, frame rate, own window):
+
+```sh
+bash scripts/verify-beta.sh                # boot, measure, open Settings in its own window
+bash scripts/verify-beta.sh --apk game.apk # the same, plus install and open the game
+```
+
+It starts the daemon when it is not running, waits for the instance to boot,
+measures the display frame rate, opens one app in its own desktop window and
+writes `logs/verify-beta.json`. It exits 0 when every check passed.
+
 ## What works now
 
 - Android 9 (Android-x86 9.0-r2, x86_64, API 28) boots in QEMU.
@@ -282,6 +293,7 @@ docker run -d --name redroid --privileged \
 - Launcher design based on AndroidBox by Wolklaw, MIT.
 - `viewer/stacklinux-viewer.cpp` — the X11 host window.
 - `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
+- `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window).
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
 - `scripts/start-xvfb.sh` — starts a virtual X display when there is no desktop.
