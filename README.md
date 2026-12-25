@@ -370,6 +370,9 @@ docker run -d --name redroid --privileged \
 - **A new instance stays at "starting".** The daemon picks a backend from the
   host. Force the tested one with `scripts/verify-beta.sh --backend qemu`, or
   pass `"backend": "qemu"` in the `POST /api/instances` body.
+- **Boot times out before ADB is available.** The instance changes to `error`
+  with a `boot_error` message. The overall boot deadline defaults to 30 minutes;
+  set `SL_BOOT_TIMEOUT_MS` (milliseconds) when starting the daemon to change it.
 - **The own-window request returns "viewer executable not found".** The daemon
   looks for `bin/stacklinux-viewer` first, then `build/stacklinux-viewer`. Run
   `make -C viewer` or `bash scripts/install.sh`.

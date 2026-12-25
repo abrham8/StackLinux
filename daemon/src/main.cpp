@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <fcntl.h>
+#include <limits>
 #include <netinet/in.h>
 #include <poll.h>
 #include <set>
@@ -30,6 +31,27 @@ static std::string g_home;   // data home (SL_HOME)
 static std::string g_sys;    // toolchain sys root (SL_SYS)
 static int g_daemon_port = 19400;
 static int64_t g_started_ms = wall_ms();
+static constexpr int64_t kDefaultBootTimeoutMs = 1800000;
+
+static int64_t boot_timeout_ms() {
+  const char* value = getenv("SL_BOOT_TIMEOUT_MS");
+  if (value) {
+    long long parsed = atoll(value);
+    if (parsed > 0) return parsed;
+  }
+  return kDefaultBootTimeoutMs;
+}
+
+static std::string boot_timeout_error(int64_t timeout_ms, bool adb_connected = false) {
+  std::string duration;
+  if (timeout_ms % 60000 == 0) {
+    duration = std::to_string(timeout_ms / 60000) + " min";
+  } else {
+    duration = std::to_string(timeout_ms / 1000 + (timeout_ms % 1000 != 0)) + " sec";
+  }
+  return "boot timed out after " + duration +
+         (adb_connected ? ": Android did not finish booting" : ": adb never came up");
+}
 
 static bool start_own_window_viewer(const std::string& instance, const std::string& package,
                                    const std::string& title, int port, std::string& error) {
@@ -341,11 +363,12 @@ struct Instance {
   std::atomic<bool> display_on{false};
   std::string state = "stopped";  // stopped|starting|booting|online|error
   std::string last_error;
+  std::string boot_error;
   std::string renderer_used;
   bool software_fallback = false, renderer_fallback_attempted = false;
   bool accel_fallback_attempted = false;
   pid_t qemu_pid = 0;
-  int64_t start_ms = 0, boot_ms = 0;
+  int64_t start_ms = 0, boot_ms = 0, boot_deadline_ms = 0;
   bool boot_completed = false;
   std::string gpu_used, accel_used;
   std::string display_path = "none";  // stream | screencap | none
@@ -392,6 +415,7 @@ struct Instance {
            {"decode_mode", decode_mode}, {"display_error", display_error},
            {"display_restarts", display_restarts}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
+           {"boot_error", boot_error},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
            {"frame_seq", fseq}, {"input_events", (uint64_t)input_events},
@@ -425,11 +449,11 @@ struct Recorder {
 
 static std::string qemu_bin() { return g_sys + "/usr/bin/qemu-system-x86_64"; }
 
-static const std::string& qemu_device_help() {
+static const std::string& qemu_device_help(int timeout_ms = 10000) {
   static std::once_flag once;
   static std::string output;
-  std::call_once(once, []() {
-    auto result = run({qemu_bin(), "-device", "help"}, 10000);
+  std::call_once(once, [timeout_ms]() {
+    auto result = run({qemu_bin(), "-device", "help"}, timeout_ms);
     if (!result.timed_out && result.exit_code == 0) output = result.out + "\n" + result.err;
   });
   return output;
@@ -442,7 +466,10 @@ static void waydroid_flow(Instance* I) {
   auto setstate = [&](const std::string& state, const std::string& error = "") {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = state;
-    if (!error.empty()) I->last_error = error;
+    if (!error.empty()) {
+      I->last_error = error;
+      if (state == "error") I->boot_error = error;
+    }
   };
   run({"waydroid", "container", "start"}, 30000);
   if (!I->running) return;
@@ -503,15 +530,47 @@ static void boot_flow(Instance* I) {
   auto setstate = [&](const std::string& s, const std::string& err = "") {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = s;
-    if (!err.empty()) I->last_error = err;
+    if (!err.empty()) {
+      I->last_error = err;
+      if (s == "error") I->boot_error = err;
+    }
   };
   std::string rd = I->run_dir();
   mkdirs(rd);
+  bool qemu_started = false;
+  auto remaining_boot_ms = [&]() {
+    return std::max<int64_t>(0, I->boot_deadline_ms - now_ms());
+  };
+  auto timeout_failure = [&](bool adb_connected = false) {
+    setstate("error", boot_timeout_error(boot_timeout_ms(), adb_connected));
+    pid_t pid = 0;
+    if (qemu_started) {
+      pid = I->qemu_pid;
+      if (pid <= 0) {
+        std::string pid_file = read_file(rd + "/vm.pid");
+        pid = (pid_t)atoi(pid_file.c_str());
+      }
+    }
+    if (proc_alive(pid)) kill(pid, SIGKILL);
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      if (I->qemu_pid == pid) I->qemu_pid = 0;
+    }
+    I->running = false;
+  };
+  if (remaining_boot_ms() == 0) {
+    timeout_failure();
+    return;
+  }
   std::string data_img = rd + "/data.img";
   if (!exists(data_img)) {
     logmsg("[" + I->id + "] creating data.img (3G ext4)");
-    run({"truncate", "-s", "3G", data_img}, 60000);
-    auto mk = run({"mkfs.ext4", "-q", "-F", "-L", "data", data_img}, 120000);
+    run({"truncate", "-s", "3G", data_img},
+        (int)std::min<int64_t>(60000, remaining_boot_ms()));
+    if (remaining_boot_ms() == 0) { timeout_failure(); return; }
+    auto mk = run({"mkfs.ext4", "-q", "-F", "-L", "data", data_img},
+                  (int)std::min<int64_t>(120000, remaining_boot_ms()));
+    if (remaining_boot_ms() == 0) { timeout_failure(); return; }
     if (mk.exit_code != 0) { setstate("error", "mkfs.ext4 failed: " + trim(mk.err)); I->running = false; return; }
   }
   for (auto f : {"qmp.sock", "serial.sock", "vm.pid"}) unlink((rd + "/" + f).c_str());
@@ -520,7 +579,9 @@ static void boot_flow(Instance* I) {
   if (accel_env && *accel_env) kvm = std::string(accel_env) == "kvm";
   bool render = exists("/dev/dri/renderD128");
   std::string accel = kvm ? "kvm" : "tcg";
-  const std::string& device_help = qemu_device_help();
+  const std::string& device_help = qemu_device_help(
+      (int)std::min<int64_t>(10000, remaining_boot_ms()));
+  if (remaining_boot_ms() == 0) { timeout_failure(); return; }
   std::string renderer = I->software_fallback
                              ? "software"
                              : select_qemu_renderer(I->renderer, render, device_help);
@@ -643,7 +704,12 @@ static void boot_flow(Instance* I) {
   };
   logmsg("[" + I->id + "] starting qemu (" + accel + ", " + gpu + ", " + std::to_string(I->cpus) + " vcpu, " +
          std::to_string(I->mem_mb) + " MB)");
-  auto qr = run(argv, 30000);
+  qemu_started = true;
+  auto qr = run(argv, (int)std::min<int64_t>(30000, remaining_boot_ms()));
+  if (remaining_boot_ms() == 0) {
+    timeout_failure();
+    return;
+  }
   if (qr.exit_code != 0) {
     std::string e = trim(qr.err);
     std::string el = e;
@@ -666,8 +732,9 @@ static void boot_flow(Instance* I) {
   SerialConsole sc;
   sc.path = rd + "/serial.sock";
   bool shell_ok = false;
-  if (sc.open_conn(10000)) {
-    shell_ok = serial_wait(sc, "console:/ #", 600000, I->running);
+  if (remaining_boot_ms() > 0 && sc.open_conn((int)std::min<int64_t>(10000, remaining_boot_ms()))) {
+    shell_ok = serial_wait(sc, "console:/ #",
+                           (int)std::min<int64_t>(600000, remaining_boot_ms()), I->running);
   }
   if (!I->running) return;
   auto qemu_alive = [&]() { return proc_alive(I->qemu_pid); };
@@ -681,11 +748,16 @@ static void boot_flow(Instance* I) {
     }
     I->running = false;
   };
+  if (remaining_boot_ms() == 0) { timeout_failure(); return; }
   int64_t next_renderer_check = now_ms();
   auto check_renderer_logs = [&]() {
     if (renderer == "software" || now_ms() < next_renderer_check) return false;
     next_renderer_check = now_ms() + 10000;
-    auto logs = I->adb.shell("logcat -d -t 500", 10000);
+    const int timeout_ms = I->boot_completed
+                               ? 10000
+                               : (int)std::min<int64_t>(10000, remaining_boot_ms());
+    if (timeout_ms <= 0) return false;
+    auto logs = I->adb.shell("logcat -d -t 500", timeout_ms);
     std::string message = logs.out + "\n" + logs.err;
     if (!renderer_start_error(message)) return false;
     if (retry_with_software(message.find("gralloc-alloc is missing") != std::string::npos
@@ -721,9 +793,9 @@ static void boot_flow(Instance* I) {
       "  sleep 1\n"
       "done\n";
   sc.send_line("echo " + base64_encode(net_sh) + " | base64 -d > /data/local/tmp/slnet.sh; chmod 755 /data/local/tmp/slnet.sh");
-  sc.drain(700);
+  sc.drain((int)std::min<int64_t>(700, remaining_boot_ms()));
   sc.send_line("setsid sh /data/local/tmp/slnet.sh </dev/null >/dev/null 2>&1 & setprop service.adb.tcp.port 5555; setprop ctl.restart adbd; echo SL_ADB_SETUP_DONE");
-  sc.drain(1500);
+  sc.drain((int)std::min<int64_t>(1500, remaining_boot_ms()));
   // Wait for ADB to come online.
   I->adb.serial = I->serial_name();
   bool adb_ok = false;
@@ -734,20 +806,25 @@ static void boot_flow(Instance* I) {
     long long n = atoll(v);
     if (n > 0) adb_wait_ms = n;
   }
-  int64_t adb_end = now_ms() + adb_wait_ms;
+  const int64_t adb_started = now_ms();
+  int64_t adb_end = I->boot_deadline_ms;
+  if (adb_wait_ms < I->boot_deadline_ms - adb_started) adb_end = adb_started + adb_wait_ms;
   int64_t next_diag = now_ms();
   while (I->running && now_ms() < adb_end) {
     if (!qemu_alive()) { fail("qemu process exited during boot"); return; }
-    I->adb.connect(I->serial_name());
-    std::string st = I->adb.state();
+    if (remaining_boot_ms() == 0) { timeout_failure(); return; }
+    I->adb.connect(I->serial_name(),
+                   (int)std::min<int64_t>(20000, remaining_boot_ms()));
+    std::string st = I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms()));
     if (st == "device") { adb_ok = true; break; }
     if (now_ms() >= next_diag) {
       // Log progress from the serial console so a slow boot is easy to read.
       next_diag = now_ms() + 60000;
-      sc.drain(300);
+      sc.drain((int)std::min<int64_t>(300, remaining_boot_ms()));
       sc.send_line("echo SL_DIAG_BEGIN; ip -o addr 2>/dev/null | head -5; getprop sys.boot_completed; getprop init.svc.adbd; echo SL_DIAG_END");
       std::string diag;
-      if (sc.wait_for("SL_DIAG_END", 8000, &diag)) {
+      if (sc.wait_for("SL_DIAG_END",
+                      (int)std::min<int64_t>(8000, remaining_boot_ms()), &diag)) {
         std::string one;
         for (char c : diag) one += (c == '\n' || c == '\r') ? ' ' : c;
         while (!one.empty() && one.front() == ' ') one.erase(one.begin());
@@ -757,16 +834,23 @@ static void boot_flow(Instance* I) {
         logmsg("[" + I->id + "] adb state=" + st + " serial diag timed out");
       }
     }
-    usleep(1500 * 1000);
+    usleep((useconds_t)std::min<int64_t>(1500, remaining_boot_ms()) * 1000);
   }
   if (!I->running) return;
-  if (!adb_ok) { fail("adb did not connect (guest network not responding)"); return; }
+  if (!adb_ok) {
+    if (remaining_boot_ms() == 0) timeout_failure();
+    else fail("adb did not connect (guest network not responding)");
+    return;
+  }
   logmsg("[" + I->id + "] adb connected: " + I->serial_name());
   // Wait for boot completion.
-  int64_t boot_end = now_ms() + 5400000;
+  int64_t boot_end = std::min(now_ms() + 5400000, I->boot_deadline_ms);
   while (I->running && now_ms() < boot_end) {
+    if (remaining_boot_ms() == 0) { timeout_failure(true); return; }
     if (check_renderer_logs()) return;
-    auto r = I->adb.shell("getprop sys.boot_completed", 30000);
+    auto r = I->adb.shell("getprop sys.boot_completed",
+                          (int)std::min<int64_t>(30000, remaining_boot_ms()));
+    if (remaining_boot_ms() == 0) { timeout_failure(true); return; }
     if (trim(r.out) == "1") {
       std::lock_guard<std::mutex> lk(I->mu);
       I->boot_completed = true;
@@ -776,11 +860,17 @@ static void boot_flow(Instance* I) {
       break;
     }
     if (!qemu_alive()) { setstate("error", "qemu process exited during boot"); return; }
-    if (I->adb.state() != "device") I->adb.connect(I->serial_name());
-    sleep(3);
+    if (I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms())) != "device")
+      I->adb.connect(I->serial_name(),
+                     (int)std::min<int64_t>(20000, remaining_boot_ms()));
+    usleep((useconds_t)std::min<int64_t>(3000, remaining_boot_ms()) * 1000);
   }
   if (!I->running) return;
-  if (!I->boot_completed) { fail("boot did not complete in time"); return; }
+  if (!I->boot_completed) {
+    if (remaining_boot_ms() == 0) timeout_failure(true);
+    else fail("boot did not complete in time");
+    return;
+  }
   // Hide crash / "isn't responding" dialogs: on slow software-emulated hosts they
   // block the app window and steal input focus from the running app.
   {
@@ -1341,6 +1431,7 @@ static void stop_instance(Instance* I) {
   I->decode_mode = "none";
   I->display_error.clear();
   I->boot_completed = false;
+  I->boot_error.clear();
   if (was) logmsg("[" + I->id + "] stopped");
 }
 
@@ -1354,6 +1445,9 @@ static bool start_instance(Instance* I) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "error";
     I->last_error = "system image missing. Run scripts/setup.sh first.";
+    I->boot_error = I->last_error;
+    I->boot_completed = false;
+    I->boot_ms = 0;
     return false;
   }
   I->running = true;
@@ -1364,6 +1458,11 @@ static bool start_instance(Instance* I) {
   I->accel_fallback_attempted = false;
   I->last_error.clear();
   I->start_ms = wall_ms();
+  const int64_t boot_started = now_ms();
+  const int64_t timeout_ms = boot_timeout_ms();
+  I->boot_deadline_ms = timeout_ms > std::numeric_limits<int64_t>::max() - boot_started
+                            ? std::numeric_limits<int64_t>::max()
+                            : boot_started + timeout_ms;
   I->boot_ms = 0;
   I->frame_ms.clear();
   I->fps = 0; I->avg_frame_ms = 0; I->p95_frame_ms = 0; I->fseq = 0;
@@ -1371,6 +1470,7 @@ static bool start_instance(Instance* I) {
   {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "starting";
+    I->boot_error.clear();
     I->renderer_used.clear();
     I->display_path = "none";
     I->decode_mode = "none";
