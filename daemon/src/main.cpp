@@ -1046,15 +1046,17 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
     int lf = open((I->run_dir() + "/ffmpeg.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (lf >= 0) { dup2(lf, STDERR_FILENO); close(lf); }
+    // Do not pass "-fflags nobuffer" here: with the raw h264 demuxer on
+    // ffmpeg 7.x it drops the stream before the first decoded frame.
     if (decode_mode == "vaapi") {
-      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error",
              "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-threads", thread_count,
              "-f", "h264", "-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128",
              "-hwaccel_output_format", "vaapi", "-i", "pipe:0",
              "-vf", "hwdownload,format=nv12,format=rgba", "-fps_mode", "passthrough",
              "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
     } else {
-      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error",
              "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-threads", thread_count,
              "-f", "h264", "-i", "pipe:0", "-fps_mode", "passthrough",
              "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
