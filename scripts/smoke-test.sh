@@ -13,6 +13,16 @@ fi
 [[ "$recovery_output" == *"Dry run; no processes will be changed."* ]] || fail "stream recovery dry-run output"
 pass "test-stream-recover --dry-run"
 
+if ! decoder_limit_output="$(bash "$ROOT/scripts/test-decoder-limit.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$decoder_limit_output" >&2
+  fail "decoder limit dry-run"
+fi
+[[ "$decoder_limit_output" == *"display limit: decoders 2/2, using screencap"* ]] ||
+  fail "decoder limit dry-run output"
+[[ "$decoder_limit_output" == *"slot release verified"* ]] ||
+  fail "decoder limit slot release output"
+pass "test-decoder-limit --dry-run"
+
 if ! dry_output="$(bash "$ROOT/scripts/install.sh" --dry-run 2>&1)"; then
   fail "install dry-run"
 fi
@@ -282,6 +292,18 @@ if [[ "$(cat "$TMP_HOME/response.json")" != *'"display_error":""'* ||
   fail "GET /api/status display recovery fields"
 fi
 pass "GET /api/status display recovery fields"
+if ! python3 - "$TMP_HOME/response.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    status = json.load(source)
+if status.get("decoders_active") != 0 or not isinstance(status.get("decoders_max"), int) or status["decoders_max"] < 1:
+    raise SystemExit(1)
+PY
+then
+  fail "GET /api/status decoder budget fields"
+fi
+pass "GET /api/status decoder budget fields"
 http_check "GET /api/instances" GET /api/instances
 http_check "POST /api/instances" POST /api/instances '{"name":"smoke-test"}'
 http_check "GET /api/instances after create" GET /api/instances
