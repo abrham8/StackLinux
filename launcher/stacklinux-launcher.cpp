@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -191,6 +192,7 @@ std::vector<App> g_apps;
 std::string g_apps_attempted_id;
 int g_selected = -1;
 int g_selected_app = -1;
+bool g_shortcut_pending = false;
 int g_instance_scroll = 0;
 int g_app_scroll = 0;
 std::string g_name;
@@ -613,6 +615,41 @@ void open_selected_app_window() {
                    "Open " + app.label + " in its own window",
                    "Opened " + app.label + " in its own window");
   }
+}
+
+void create_desktop_shortcut() {
+  if (g_selected < 0 || g_selected >= static_cast<int>(g_instances.size())) {
+    g_status = "Select an instance first";
+    return;
+  }
+  if (g_selected_app < 0 || g_selected_app >= static_cast<int>(g_apps.size())) {
+    g_status = "Select an app from the Apps tab first";
+    return;
+  }
+  const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
+  if (g_apps_attempted_id != instance.id) {
+    g_status = "Apps are still loading for this instance";
+    return;
+  }
+  const App& app = g_apps[static_cast<size_t>(g_selected_app)];
+  pid_t child = fork();
+  if (child == 0) {
+    execlp("bash", "bash", "scripts/make-shortcut.sh", instance.id.c_str(),
+           app.package.c_str(), app.label.c_str(), static_cast<char*>(nullptr));
+    _exit(127);
+  }
+  if (child < 0) {
+    g_status = "Could not create desktop shortcut";
+    return;
+  }
+  int status = 0;
+  pid_t waited;
+  do {
+    waited = waitpid(child, &status, 0);
+  } while (waited < 0 && errno == EINTR);
+  g_status = waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0
+                 ? "Desktop shortcut created for " + app.label
+                 : "Could not create desktop shortcut";
 }
 
 void run_viewer() {
@@ -1040,12 +1077,13 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
         button(display, window, gc, foreground, raised, hover, accent_hover,
                buttons_x + primary_w + open_w + 16, buttons_y, menu_w, "...");
         if (g_menu_instance == index) {
-          const int mx = x + card_w - 158, my = y + 80;
-          rounded_rect(display, window, gc, raised, mx, my, 146, 78, 9);
-          rounded_border(display, window, gc, line, mx, my, 146, 78, 9);
+          const int mx = x + card_w - 198, my = y + 80;
+          rounded_rect(display, window, gc, raised, mx, my, 186, 104, 9);
+          rounded_border(display, window, gc, line, mx, my, 186, 104, 9);
           XSetForeground(display, gc, foreground.value);
           text(display, window, gc, mx + 12, my + 25, "Open viewer", 20, 12, false);
           text(display, window, gc, mx + 12, my + 50, "Settings", 20, 12, false);
+          text(display, window, gc, mx + 12, my + 77, "Create desktop shortcut", 28, 12, false);
         }
       }
     }
@@ -1348,6 +1386,10 @@ int main(int argc, char** argv) {
                                           std::max(0, static_cast<int>(matches.size()) -
                                                          g_instance_scroll));
         const int nav_y = std::max(94 + visible_rows * 74 + 14, height - bottom - 176);
+        if (g_shortcut_pending &&
+            !(g_tab == 3 && x >= main_x && x < right_x - 16 && y >= content_y + 34)) {
+          g_shortcut_pending = false;
+        }
         if (event.xbutton.button == Button4 || event.xbutton.button == Button5) {
           const int delta = event.xbutton.button == Button4 ? -1 : 1;
           if (x < left || (g_show_instances && g_tab == 0)) {
@@ -1447,10 +1489,15 @@ int main(int argc, char** argv) {
           if (row >= 0 && row < app_rows && y < row_y + 48 &&
               index >= 0 && index < static_cast<int>(g_apps.size()) && g_selected >= 0) {
             g_selected_app = index;
-            const std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
-            const std::string package = g_apps[static_cast<size_t>(index)].package;
-            action_request("POST", "/api/instances/" + id + "/launch",
-                           "{\"package\":\"" + json_escape(package) + "\"}", "Launch " + package);
+            if (g_shortcut_pending) {
+              g_shortcut_pending = false;
+              create_desktop_shortcut();
+            } else {
+              const std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
+              const std::string package = g_apps[static_cast<size_t>(index)].package;
+              action_request("POST", "/api/instances/" + id + "/launch",
+                             "{\"package\":\"" + json_escape(package) + "\"}", "Launch " + package);
+            }
           }
         } else if (g_show_instances && g_tab == 0 && y >= content_y &&
                    x >= main_x && x < right_x - 16) {
@@ -1469,15 +1516,28 @@ int main(int argc, char** argv) {
             const int primary_w = 76, open_w = 72, menu_w = 42;
             const int buttons_x = card_x + card_w - primary_w - open_w - menu_w - 28;
             const int buttons_y = card_y + 140;
-            if (g_menu_instance == index && x >= card_x + card_w - 158 &&
-                y >= card_y + 80 && y < card_y + 158) {
-              if (y < card_y + 119) {
+            if (g_menu_instance == index && x >= card_x + card_w - 198 &&
+                y >= card_y + 80 && y < card_y + 184) {
+              if (y < card_y + 112) {
                 select_instance(index);
                 run_viewer();
-              } else {
+              } else if (y < card_y + 146) {
                 select_instance(index);
                 g_tab = 4;
                 g_show_instances = false;
+              } else {
+                if (index == g_selected &&
+                    g_apps_attempted_id == g_instances[static_cast<size_t>(index)].id &&
+                    g_selected_app >= 0 && g_selected_app < static_cast<int>(g_apps.size())) {
+                  g_shortcut_pending = false;
+                  create_desktop_shortcut();
+                } else {
+                  select_instance(index);
+                  g_tab = 3;
+                  g_show_instances = false;
+                  g_shortcut_pending = true;
+                  g_status = "Select an app to create its desktop shortcut";
+                }
               }
               g_menu_instance = -1;
             } else if (y >= buttons_y && y < buttons_y + 34 && x >= buttons_x &&
