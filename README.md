@@ -135,6 +135,14 @@ bash scripts/check-host.sh --quiet   # only the problems and the verdict
 It exits 0 when the QEMU demo can start and 1 when something must be fixed
 first, so a setup script can call it before doing any work.
 
+## Reporting a problem
+
+Run `bash scripts/collect-logs.sh` and attach the generated archive to your
+bug report. Daemon and instance logs rotate at 8 MB by default; set
+`SL_LOG_MAX_MB` to change the limit. A running child may keep writing to its
+already-open file descriptor after rotation; renaming and recreating the path
+keeps those writes working while new opens use the fresh log.
+
 ## Setup
 
 The scripts in this repo have no executable bit set in git, so run them
