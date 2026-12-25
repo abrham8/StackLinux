@@ -327,6 +327,28 @@ docker run -d --name redroid --privileged \
 - `scripts/experiments/` — older QEMU boot scripts, kept for debugging.
 - `tools/` — helper scripts (deb fetcher, serial console, QMP).
 
+## Troubleshooting
+
+- **The game window is slow (a few frames per second).** Check the `display_path`
+  field of `GET /api/status` and of the instance summary. `stream` is the fast
+  path and needs `ffmpeg` on `PATH`; `screencap` means the fast path failed and
+  the daemon fell back. Force it with `SL_DISPLAY=stream` or
+  `SL_DISPLAY=screencap`. The daemon log names the decode error. Compare two
+  settings with `sh scripts/bench-display.sh`.
+- **A new instance stays at "starting".** The daemon picks a backend from the
+  host. Force the tested one with `scripts/verify-beta.sh --backend qemu`, or
+  pass `"backend": "qemu"` in the `POST /api/instances` body.
+- **The own-window request returns "viewer executable not found".** The daemon
+  looks for `bin/stacklinux-viewer` first, then `build/stacklinux-viewer`. Run
+  `make -C viewer` or `bash scripts/install.sh`.
+- **The daemon port is busy.** Start it with `bash bin/stacklinuxd --port 19450`
+  or set `SL_PORT=19450`. The flag wins over the variable.
+- **No desktop shortcut appears.** `scripts/make-shortcut.sh --list` shows what
+  exists, and the file belongs in `~/.local/share/applications`. Reboot the
+  desktop session or run `update-desktop-database` if the menu does not refresh.
+- **Boot is slow the first time.** Android compiles its bundled apps on first
+  boot. Killing QEMU by hand makes the next boot slower as well.
+
 ## Known limits
 
 - Without KVM and a GPU, boot takes minutes and the display updates slowly.
