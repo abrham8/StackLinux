@@ -95,10 +95,10 @@ needed at run time for the fast display stream (about 80 fps at 800x600 on
 the reported laptop, against about 10 fps for screencap). The build needs no
 libavcodec headers. Without `ffmpeg` the daemon logs the reason and uses the
 screencap fallback. `SL_DECODE=auto|software|vaapi` selects the stream decoder
-(default `auto`): auto uses VAAPI when ffmpeg advertises it and
-`/dev/dri/renderD128` exists, then retries with software decoding if VAAPI
-fails. `software` disables hardware decode; `vaapi` requests it but still
-falls back to software on failure. `SL_FFMPEG_THREADS=auto|1|2` selects the
+(default `auto`): auto and `software` use the software decoder (software was
+faster than VAAPI on the test laptop); `vaapi` requests hardware decode when
+ffmpeg advertises it and `/dev/dri/renderD128` exists, then retries with
+software decoding if VAAPI fails. `SL_FFMPEG_THREADS=auto|1|2` selects the
 ffmpeg decoder thread count (default `auto`).
 
 The X11 viewer uses MIT-SHM (`libXext`/`libXext-dev`, header
