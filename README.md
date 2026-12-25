@@ -175,6 +175,7 @@ The `--port` flag wins over `SL_PORT`.
 Environment variables: `SL_PORT` (default `19400`), `SL_DISPLAY` for the
 daemon display path (`stream` or `screencap`, default `stream`), `SL_DECODE`
 (`auto`, `software`, `vaapi`), `SL_FFMPEG_THREADS` (`auto`, `1`, `2`),
+`SL_MAX_DECODERS` (default half the online CPU cores, at least 1 and at most 8),
 `SL_CPUS`, `SL_MEM` (MB), `SL_RENDERER` (`auto`, `virgl`, `virtio`, `software`).
 Without
 `/dev/kvm` or a GPU node the script warns and still runs in software mode.
@@ -363,6 +364,10 @@ docker run -d --name redroid --privileged \
   the daemon fell back. Force it with `SL_DISPLAY=stream` or
   `SL_DISPLAY=screencap`. The daemon log names the decode error. Compare two
   settings with `sh scripts/bench-display.sh`.
+- **Some instances use screencap while others use the stream.** The daemon
+  limits ffmpeg children with `SL_MAX_DECODERS`. Its default is based on online
+  CPU cores because each software decoder competes for host CPU; set the
+  variable before starting the daemon to choose another budget.
 - **The display stream stops updating.** The daemon now restarts the stream
   automatically when ffmpeg exits or frames stall, then falls back to
   screencap after three failed restarts. `display_error` in the API explains
@@ -389,7 +394,8 @@ docker run -d --name redroid --privileged \
 - Without KVM and a GPU, boot takes minutes and the display updates slowly.
   With KVM the display stream reached about 80 fps at 800x600 and 37-38 fps at
   1280x720 in a test laptop, and the viewer window showed 48-53 fps. The limit
-  is one ffmpeg H.264 decoder plus the guest software renderer.
+  is one ffmpeg H.264 decoder plus the guest software renderer. Instances beyond
+  the daemon's decoder budget fall back to screencap until a decoder slot frees.
 - Waydroid app start/stop and app launch are implemented but have not been
   exercised on a real Linux desktop with a Waydroid installation. QEMU remains
   the tested path in the current development environment.
