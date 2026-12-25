@@ -128,17 +128,27 @@ static bool executable_in_path(const std::string& name) {
   return false;
 }
 
+// Cheap checks first; the slow part (waydroid status) runs at most once per
+// daemon because host_caps() is rebuilt on every /api/status request.
 static std::string probe_android_backend() {
   bool desktop = (getenv("DISPLAY") && *getenv("DISPLAY")) ||
                  (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY"));
   bool gpu = false;
   for (const auto& node : list_dir("/dev/dri"))
     if (starts_with(node, "renderD")) gpu = true;
-  bool binder = exists("/sys/module/binder_linux") || exists("/dev/binder") ||
-                exists("/dev/binderfs") || exists("/dev/binderfs/binder");
+  // A loaded binder_linux module is not enough: without a binder device node
+  // Waydroid cannot start and an instance would hang at "starting".
+  bool binder = exists("/dev/binder") || exists("/dev/vndbinder") ||
+                exists("/dev/binderfs/binder");
   bool lxc = executable_in_path("lxc-start");
-  if (desktop && gpu && binder && lxc && executable_in_path("waydroid")) return "waydroid";
-  return "qemu";
+  if (!(desktop && gpu && binder && lxc && executable_in_path("waydroid"))) return "qemu";
+  static std::once_flag once;
+  static std::string cached = "qemu";
+  std::call_once(once, [] {
+    ProcResult r = run({"waydroid", "status"}, 4000);
+    if (r.out.find("Session: RUNNING") != std::string::npos) cached = "waydroid";
+  });
+  return cached;
 }
 
 // ---------------------------------------------------------------- host caps
