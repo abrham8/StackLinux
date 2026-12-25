@@ -49,6 +49,9 @@ jobs:
           cat "$RUNNER_TEMP/daemon.log"
           exit 1
 
+      - name: Boot timeout dry run
+        run: bash scripts/test-boot-timeout.sh --dry-run
+
       - name: Script smoke tests
         run: bash scripts/smoke-test.sh
 
