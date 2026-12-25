@@ -390,8 +390,13 @@ docker run -d --name redroid --privileged \
 - Waydroid app start/stop and app launch are implemented but have not been
   exercised on a real Linux desktop with a Waydroid installation. QEMU remains
   the tested path in the current development environment.
-- ARM-only Android apps require the optional translation installation below;
-  ARM app compatibility is not yet verified.
+- ARM-only Android apps need the optional translation installation below **and
+  an Android 11 or newer guest**. The installer completes and verifies on the
+  Android 9 image, but the Android 11 libndk bundle uses 13 liblog/libbase
+  symbols that Android 9 does not export, so the native bridge never maps into
+  zygote and ARM apps (for example Roblox) crash on launch with
+  `UnsatisfiedLinkError`. The Android 11 image is the open item; x86 and x86_64
+  apps run today.
 - The launcher hub (`build/stacklinux-launcher`) needs a display. Per-app
   windows work on QEMU and Waydroid; each QEMU app window keeps its own size
   and position per package.
