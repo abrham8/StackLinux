@@ -1046,15 +1046,17 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
     int lf = open((I->run_dir() + "/ffmpeg.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (lf >= 0) { dup2(lf, STDERR_FILENO); close(lf); }
+    // Do not pass "-fflags nobuffer" here: with the raw h264 demuxer on
+    // ffmpeg 7.x it drops the stream before the first decoded frame.
     if (decode_mode == "vaapi") {
-      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error",
              "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-threads", thread_count,
              "-f", "h264", "-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128",
              "-hwaccel_output_format", "vaapi", "-i", "pipe:0",
              "-vf", "hwdownload,format=nv12,format=rgba", "-fps_mode", "passthrough",
              "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
     } else {
-      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+      execlp("ffmpeg", "ffmpeg", "-hide_banner", "-loglevel", "error",
              "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-threads", thread_count,
              "-f", "h264", "-i", "pipe:0", "-fps_mode", "passthrough",
              "-f", "rawvideo", "-pix_fmt", "rgba", "-flush_packets", "1", "pipe:1", (char*)nullptr);
@@ -1190,8 +1192,10 @@ static void display_flow(Instance* I) {
       if (!capture_screencap(I)) usleep(100 * 1000);
       const char* decode_env = getenv("SL_DECODE");
       std::string decode_pref = (decode_env && *decode_env) ? decode_env : "auto";
-      if (decode_pref != "software" && decode_pref != "vaapi") decode_pref = "auto";
-      bool try_vaapi = decode_pref != "software" && have_vaapi();
+      // Auto uses the software decoder: it measured faster than VAAPI on the
+      // test laptop. VAAPI is used only when SL_DECODE=vaapi asks for it.
+      if (decode_pref != "software" && decode_pref != "vaapi") decode_pref = "software";
+      bool try_vaapi = decode_pref == "vaapi" && have_vaapi();
       int r = stream_loop(I, why, try_vaapi ? "vaapi" : "software");
       if (r == 0) return;
       if (try_vaapi && I->running && I->display_on) {
