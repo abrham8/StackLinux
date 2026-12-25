@@ -24,6 +24,7 @@ WAIT_MIN="${SL_VERIFY_WAIT_MIN:-20}"
 BACKEND="qemu"
 CPUS=4
 MEM_MB=4096
+BENCH_SEC="${SL_VERIFY_BENCH_SEC:-10}"
 SKIP_INSTALL=0
 DRY_RUN=0
 BASE="http://127.0.0.1:$PORT"
@@ -41,6 +42,7 @@ Usage: bash scripts/verify-beta.sh [options]
   --backend <name>       backend for a new instance: qemu or waydroid (default qemu)
   --cpus <n>             vCPUs for a new instance (default 4)
   --mem <MB>             memory for a new instance in MB (default 4096)
+  --bench <seconds>      how long to measure the display frame rate (default 10)
   --skip-install         do not run scripts/install.sh when the image is missing
   --dry-run              print the plan and exit
   -h, --help             show this text
@@ -59,6 +61,7 @@ while [ "$#" -gt 0 ]; do
     --cpus) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; CPUS="$2"; shift 2 ;;
     --mem) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; MEM_MB="$2"; shift 2 ;;
     --skip-install) SKIP_INSTALL=1; shift ;;
+    --bench) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; BENCH_SEC="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; echo "Unknown option: $1" >&2; exit 2 ;;
@@ -85,6 +88,10 @@ if [[ ! "$MEM_MB" =~ ^[0-9]+$ ]] || (( 10#$MEM_MB < 512 )); then
   echo "Memory must be a number of MB from 512 or more." >&2
   exit 2
 fi
+if [[ ! "$BENCH_SEC" =~ ^[0-9]+$ ]] || (( 10#$BENCH_SEC < 2 )); then
+  echo "Bench seconds must be a number from 2 or more." >&2
+  exit 2
+fi
 BASE="http://127.0.0.1:$PORT"
 
 PASS=0
@@ -97,7 +104,7 @@ if (( DRY_RUN )); then
   note "root: $ROOT"
   note "daemon: $BASE (start bin/stacklinuxd on port $PORT if it is not running)"
   note "instance: $INSTANCE (create it with backend $BACKEND, $CPUS vCPU, $MEM_MB MB and boot it, wait up to $WAIT_MIN min)"
-  note "benchmark: 6 s of display frames"
+  note "benchmark: 3 s warm-up, then ${BENCH_SEC} s of display frames"
   [ -n "$APK" ] && note "install: $APK"
   note "own window: $PACKAGE ($LABEL - StackLinux)"
   note "report: logs/verify-beta.json"
@@ -220,7 +227,11 @@ fi
 display_path="$(json_field "$(api GET /api/status)" display_path)"
 note "display path: ${display_path:-unknown}"
 if [ -z "$FAILED" ]; then
-  bench="$(api POST /api/bench "{\"instance\":\"$INSTANCE\",\"seconds\":6}")"
+  # A bench started right after boot reads the slow first frames, so warm the
+  # display up first and throw that number away.
+  note "warming up the display for 3 s"
+  api POST /api/bench "{\"instance\":\"$INSTANCE\",\"seconds\":3}" >/dev/null || true
+  bench="$(api POST /api/bench "{\"instance\":\"$INSTANCE\",\"seconds\":$BENCH_SEC}")"
   fps="$(json_field "$bench" display.fps)"
   avg="$(json_field "$bench" display.avg_frame_ms)"
   if [ -n "$fps" ]; then pass "display frames: ${fps} fps (avg ${avg:-?} ms)"; else fail "benchmark returned no frame rate"; fi
