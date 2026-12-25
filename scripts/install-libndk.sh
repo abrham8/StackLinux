@@ -257,7 +257,15 @@ say "Waiting for the QEMU guest at ${SERIAL:-the default adb device}"
 say "Requesting adb root and a writable system partition"
 "${ADB[@]}" root
 "${ADB[@]}" wait-for-device
-"${ADB[@]}" remount
+"${ADB[@]}" remount || true
+if ! "${ADB[@]}" shell 'mount | grep " /system " | grep -q "(rw,"' 2>/dev/null; then
+  say "adb remount left /system read-only; remounting the system loop device directly"
+  "${ADB[@]}" shell 'blockdev --setrw /dev/block/loop0 2>/dev/null; mount -o rw,remount /system 2>/dev/null' || true
+fi
+if ! "${ADB[@]}" shell 'mount | grep " /system " | grep -q "(rw,"' 2>/dev/null; then
+  say "FAIL: /system is still read-only; cannot install libndk"
+  exit 1
+fi
 
 say "Pushing translation files into /system"
 for source in "${PAYLOAD[@]}"; do
@@ -316,4 +324,67 @@ awk -v props="$WORK/properties" -F= '
 "${ADB[@]}" shell chown 0:0 /system/build.prop
 "${ADB[@]}" shell chmod 0644 /system/build.prop
 "${ADB[@]}" shell restorecon /system/build.prop
+say "Updating /default.prop in the guest ramdisk (it overrides ro.dalvik.vm.native.bridge)"
+SYSDISK_MOUNT=/data/local/tmp/stacklinux-sysdisk
+"${ADB[@]}" shell "mkdir -p $SYSDISK_MOUNT; mount -t ext4 -o rw /dev/block/vdb $SYSDISK_MOUNT 2>/dev/null || true"
+if ! "${ADB[@]}" shell "test -f $SYSDISK_MOUNT/ramdisk.img" 2>/dev/null; then
+  say "FAIL: could not mount the system disk (/dev/block/vdb) in the guest to update ramdisk.img"
+  exit 1
+fi
+"${ADB[@]}" exec-out cat "$SYSDISK_MOUNT/ramdisk.img" > "$WORK/ramdisk.img"
+python3 - "$WORK/ramdisk.img" "$WORK/ramdisk.new.img" <<'PY'
+import gzip, sys
+src, dst = sys.argv[1], sys.argv[2]
+data = gzip.open(src, 'rb').read()
+out = bytearray()
+pos = 0
+patched = False
+while True:
+    hdr = data[pos:pos+110]
+    magic = hdr[:6]
+    if magic not in (b'070701', b'070702'):
+        raise SystemExit('unexpected ramdisk cpio format')
+    fields = [int(hdr[6+i*8:14+i*8], 16) for i in range(13)]
+    filesize = fields[6]
+    namesize = fields[11]
+    name = data[pos+110:pos+110+namesize-1]
+    start = (pos + 110 + namesize + 3) & ~3
+    content = bytearray(data[start:start+filesize])
+    nxt = (start + filesize + 3) & ~3
+    if name.lstrip(b'./') == b'default.prop':
+        lines = content.split(b'\n')
+        found = False
+        for i, line in enumerate(lines):
+            if line.startswith(b'ro.dalvik.vm.native.bridge='):
+                lines[i] = b'ro.dalvik.vm.native.bridge=libndk_translation.so'
+                found = True
+        if not found:
+            if lines and lines[-1] == b'':
+                lines.insert(len(lines)-1, b'ro.dalvik.vm.native.bridge=libndk_translation.so')
+            else:
+                lines.append(b'ro.dalvik.vm.native.bridge=libndk_translation.so')
+        content = b'\n'.join(lines)
+        filesize = len(content)
+        patched = True
+    nf = fields[:]
+    nf[6] = filesize
+    if magic == b'070702':
+        nf[12] = sum(content) & 0xffffffff
+    out += magic + b''.join(b'%08X' % f for f in nf) + name + b'\0'
+    while len(out) % 4:
+        out.append(0)
+    out += content
+    while len(out) % 4:
+        out.append(0)
+    pos = nxt
+    if name == b'TRAILER!!!':
+        out += data[pos:]
+        break
+if not patched:
+    raise SystemExit('default.prop not found in ramdisk.img')
+with gzip.open(dst, 'wb', compresslevel=9) as f:
+    f.write(out)
+PY
+"${ADB[@]}" push "$WORK/ramdisk.new.img" "$SYSDISK_MOUNT/ramdisk.img" >/dev/null
+"${ADB[@]}" shell "chown 0:0 $SYSDISK_MOUNT/ramdisk.img; chmod 0660 $SYSDISK_MOUNT/ramdisk.img; sync; umount $SYSDISK_MOUNT; rmdir $SYSDISK_MOUNT"
 say "QEMU install complete. Reboot the guest, then run this script with --verify."

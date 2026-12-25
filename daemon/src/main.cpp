@@ -551,7 +551,7 @@ static void boot_flow(Instance* I) {
                            "-kernel", kernel, "-initrd", initrd, "-append", append,
                            "-drive", "if=none,id=data,file=" + data_img + ",format=raw,cache=unsafe",
                            "-device", "virtio-blk-pci,drive=data,addr=0x3",
-                           "-drive", "if=none,id=sys,file=" + sysdisk + ",format=raw,readonly=on,cache=unsafe",
+                           "-drive", "if=none,id=sys,file=" + sysdisk + ",format=raw,cache=unsafe",
                            "-device", "virtio-blk-pci,drive=sys,addr=0x4",
                            "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:" + std::to_string(I->adb_port) + "-10.0.2.15:5555",
                            "-device", "virtio-net-pci,netdev=net0,addr=0x5",
