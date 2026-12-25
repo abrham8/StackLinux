@@ -51,14 +51,14 @@ struct Adb {
     auto r = run({"pull", remote, local}, timeout_ms);
     return r.exit_code == 0 && !r.timed_out;
   }
-  bool connect(const std::string& s) const {
-    auto r = sl::run({adb_bin(), "connect", s}, 20000);
+  bool connect(const std::string& s, int timeout_ms = 20000) const {
+    auto r = sl::run({adb_bin(), "connect", s}, timeout_ms);
     return r.out.find("connected") != std::string::npos && r.out.find("cannot") == std::string::npos &&
            r.out.find("failed") == std::string::npos;
   }
   void disconnect(const std::string& s) const { sl::run({adb_bin(), "disconnect", s}, 8000); }
-  std::string state() const {
-    auto r = run({"get-state"}, 10000);
+  std::string state(int timeout_ms = 10000) const {
+    auto r = run({"get-state"}, timeout_ms);
     return trim(r.out);
   }
 };

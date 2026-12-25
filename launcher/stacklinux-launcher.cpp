@@ -158,6 +158,7 @@ struct Instance {
   std::string id;
   std::string name;
   std::string state;
+  std::string boot_error;
   std::string backend = "qemu";
   std::string renderer;
   int width = 0;
@@ -449,6 +450,7 @@ bool refresh_instances(bool force_apps = false) {
     if (!id.empty()) {
       updated.push_back({id, json_string(item.get("name"), id),
                          json_string(item.get("state"), "unknown"),
+                         json_string(item.get("boot_error")),
                          json_string(item.get("backend"), "qemu"),
                          json_string(item.get("renderer")),
                          json_integer(item.get("width")), json_integer(item.get("height")),
@@ -906,6 +908,7 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
   static const Color accent_hover = color(display, DefaultScreen(display), "#5ae497");
   static const Color bright = color(display, DefaultScreen(display), "#fafbfe");
   static const Color on_accent = color(display, DefaultScreen(display), "#0a1f12");
+  static const Color error_color = color(display, DefaultScreen(display), "#ff6b6b");
   const int left = 260;
   const int bottom = 100;
   const int right_x = std::max(left + 340, width - 300);
@@ -957,7 +960,9 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
                                                       ? " - " + std::to_string(item.width) + "x" +
                                                             std::to_string(item.height)
                                                       : "")
-                                   : "Off";
+                                   : item.state == "error" ? "Error"
+                                   : item.state == "starting" ? "Starting"
+                                   : item.state == "booting" ? "Booting" : "Off";
     text(display, window, gc, 90, y + 50, status, 22, 11, false);
   }
   const int nav_y = std::max(list_y + visible_rows * row_height + 14, height - bottom - 176);
@@ -1044,10 +1049,15 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
                         item.name.empty() ? "?" : item.name.substr(0, 1));
         XSetForeground(display, gc, bright.value);
         text(display, window, gc, x + 90, y + 38, item.name, 28, 17, true);
-        XSetForeground(display, gc, item.state == "online" ? accent.value : faint.value);
+        XSetForeground(display, gc, item.state == "online" ? accent.value :
+                                   item.state == "error" ? error_color.value : faint.value);
         XFillArc(display, window, gc, x + 91, y + 50, 8, 8, 0, 360 * 64);
         XSetForeground(display, gc, muted.value);
-        text(display, window, gc, x + 105, y + 59, item.state == "online" ? "Running" : "Off",
+        const std::string status = item.state == "online" ? "Running" :
+                                   item.state == "error" ? "Error" :
+                                   item.state == "starting" ? "Starting" :
+                                   item.state == "booting" ? "Booting" : "Off";
+        text(display, window, gc, x + 105, y + 59, status,
              18, 12, false);
         std::string details = item.backend;
         if (item.width > 0 && item.height > 0) {
@@ -1063,8 +1073,15 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
                            : std::to_string(item.mem_mb) + " MB RAM";
         }
         if (resources.empty()) resources = "Resources not reported";
-        XSetForeground(display, gc, faint.value);
-        text(display, window, gc, x + 90, y + 111, resources, 46, 11, false);
+        XSetForeground(display, gc, item.state == "error" ? error_color.value : faint.value);
+        if (item.state == "error") {
+          text(display, window, gc, x + 90, y + 111, item.boot_error.substr(0, 30), 30, 11, false);
+          if (item.boot_error.size() > 30) {
+            text(display, window, gc, x + 90, y + 125, item.boot_error.substr(30, 30), 30, 11, false);
+          }
+        } else {
+          text(display, window, gc, x + 90, y + 111, resources, 46, 11, false);
+        }
         const int primary_w = 76, open_w = 72, menu_w = 42;
         const int buttons_x = x + card_w - primary_w - open_w - menu_w - 28;
         const int buttons_y = y + 140;

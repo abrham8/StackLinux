@@ -102,6 +102,14 @@ else
   pass "build launcher (already built)"
 fi
 
+if ! boot_timeout_output="$(bash "$ROOT/scripts/test-boot-timeout.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$boot_timeout_output" >&2
+  fail "boot timeout dry-run"
+fi
+[[ "$boot_timeout_output" == *"PASS: timeout-check failed with boot_error:"* ]] ||
+  fail "boot timeout dry-run output"
+pass "test-boot-timeout --dry-run"
+
 PORT=""
 p=19450
 while [ "$p" -lt 20000 ]; do
@@ -283,10 +291,18 @@ if [[ "$(cat "$TMP_HOME/response.json")" != *'"smoke-test"'* ]]; then
 fi
 pass "created instance present in /api/instances"
 if [[ "$(cat "$TMP_HOME/response.json")" != *'"display_error":""'* ||
-      "$(cat "$TMP_HOME/response.json")" != *'"display_restarts":0'* ]]; then
+      "$(cat "$TMP_HOME/response.json")" != *'"display_restarts":0'* ||
+      "$(cat "$TMP_HOME/response.json")" != *'"boot_error":""'* ||
+      "$(cat "$TMP_HOME/response.json")" != *'"boot_ms":0'* ]]; then
   fail "instance summary display recovery fields"
 fi
-pass "instance summary display recovery fields"
+pass "instance summary boot and display fields"
+http_check "GET /api/status instance boot fields" GET /api/status
+if [[ "$(cat "$TMP_HOME/response.json")" != *'"boot_error":""'* ||
+      "$(cat "$TMP_HOME/response.json")" != *'"boot_ms":0'* ]]; then
+  fail "GET /api/status instance boot fields"
+fi
+pass "GET /api/status instance boot fields"
 
 code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 5 -X POST \
   -H 'Content-Type: application/json' -d '{"package":"org.example.game"}' \
