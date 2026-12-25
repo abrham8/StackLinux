@@ -71,28 +71,34 @@ class InputChannel {
       prebuf_.clear();
     }
     const std::string jar_path = "/data/local/tmp/scrcpy-server.jar";
+    auto note = [&](const std::string& s) {
+      if (!log_path.empty()) append_file(log_path, "[input] " + s + "\n");
+    };
     if (exists(scrcpy_jar)) {
       // A software-emulated guest can drop the adb link while it finishes
       // booting ("device offline"), so make the link healthy again first.
+      note("init: waiting for the adb link");
       std::string online_error;
       if (!ensure_online(90000, &online_error, log_path)) {
         last_error = "scrcpy input needs the device online (" + online_error + ")";
         mode = "adb";
         return;
       }
+      note("init: adb link is online");
       // A software-emulated guest can be slow to take the push right after boot,
       // so allow a long timeout and one retry after creating the target directory.
+      const int64_t push_t0 = now_ms();
       std::string push_error;
-      bool pushed = adb.push(scrcpy_jar, jar_path, 180000, &push_error);
+      bool pushed = adb.push(scrcpy_jar, jar_path, 240000, &push_error);
       if (!pushed) {
         sl::run({adb_bin(), "-s", adb.serial, "shell", "mkdir -p /data/local/tmp"}, 20000);
-        pushed = adb.push(scrcpy_jar, jar_path, 180000, &push_error);
+        pushed = adb.push(scrcpy_jar, jar_path, 240000, &push_error);
       }
       if (!pushed) {
         // Some guests refuse a direct write into /data/local/tmp. Stage the jar on
         // the shared storage and copy it in from there.
         std::string stage_error;
-        if (adb.push(scrcpy_jar, "/sdcard/scrcpy-server.jar", 180000, &stage_error)) {
+        if (adb.push(scrcpy_jar, "/sdcard/scrcpy-server.jar", 240000, &stage_error)) {
           adb.shell("cp /sdcard/scrcpy-server.jar /data/local/tmp/scrcpy-server.jar || "
                     "su 0 cp /sdcard/scrcpy-server.jar /data/local/tmp/scrcpy-server.jar");
           auto probe = [&]() {
@@ -109,55 +115,75 @@ class InputChannel {
       }
       if (!pushed) push_error += " | " + trim(adb.shell("ls -ld /data/local/tmp; id").out);
       if (pushed) {
-        sl::run({adb_bin(), "-s", adb.serial, "forward", "tcp:" + std::to_string(port_), "localabstract:scrcpy"}, 15000);
-        std::string cmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 log_level=info control=true tunnel_forward=true";
-        spawn_bg({adb_bin(), "-s", adb.serial, "shell", cmd}, log_path);
-        int64_t end = now_ms() + 25000;
+        note("init: jar pushed in " + std::to_string((now_ms() - push_t0) / 1000) + "s");
+        const std::string cmd =
+            "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 "
+            "log_level=info control=true tunnel_forward=true";
         sockaddr_in sa{};
         sa.sin_family = AF_INET;
         sa.sin_port = htons((uint16_t)port_);
         sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        while (now_ms() < end) {
-          // scrcpy with control enabled uses two connections: the first is the
-          // video socket (starts with one dummy byte), the second is control.
-          int sv = socket(AF_INET, SOCK_STREAM, 0);
-          if (connect(sv, (sockaddr*)&sa, sizeof(sa)) != 0) {
-            ::close(sv);
-            usleep(300 * 1000);
-            continue;
+        // The server start can lose the adb shell on a slow guest ("error:
+        // closed"), so forward and start it again a few times before falling
+        // back to the adb input path.
+        for (int attempt = 1; attempt <= 3; ++attempt) {
+          const int64_t fw_t0 = now_ms();
+          auto fw = sl::run({adb_bin(), "-s", adb.serial, "forward", "tcp:" + std::to_string(port_),
+                             "localabstract:scrcpy"}, 20000);
+          note("attempt " + std::to_string(attempt) + ": forward exit " + std::to_string(fw.exit_code) +
+               " '" + trim(fw.out + " " + fw.err) + "' in " + std::to_string((now_ms() - fw_t0) / 1000) + "s");
+          spawn_bg({adb_bin(), "-s", adb.serial, "shell", cmd}, log_path);
+          int64_t end = now_ms() + 30000;
+          while (now_ms() < end) {
+            // scrcpy with control enabled uses two connections: the first is the
+            // video socket (starts with one dummy byte), the second is control.
+            int sv = socket(AF_INET, SOCK_STREAM, 0);
+            if (connect(sv, (sockaddr*)&sa, sizeof(sa)) != 0) {
+              ::close(sv);
+              usleep(300 * 1000);
+              continue;
+            }
+            int one = 1;
+            setsockopt(sv, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            struct timeval tv{0, 400000};
+            setsockopt(sv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            char buf[256];
+            ssize_t k = recv(sv, buf, sizeof(buf), 0);
+            if (k <= 0) {
+              ::close(sv);
+              usleep(300 * 1000);
+              continue;
+            }
+            int sc = socket(AF_INET, SOCK_STREAM, 0);
+            if (connect(sc, (sockaddr*)&sa, sizeof(sa)) != 0) {
+              ::close(sc);
+              ::close(sv);
+              usleep(300 * 1000);
+              continue;
+            }
+            setsockopt(sc, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            tv = {0, 500000};
+            setsockopt(sc, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            tv = {2, 0};
+            setsockopt(sv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            {
+              std::lock_guard<std::mutex> rlk(read_mu_);
+              prebuf_.assign(buf, (size_t)k);
+            }
+            video_sock_ = sv;
+            sock_ = sc;
+            mode = "scrcpy";
+            last_error.clear();
+            note("attempt " + std::to_string(attempt) + ": control socket open after " +
+                 std::to_string((now_ms() - fw_t0) / 1000) + "s");
+            return;
           }
-          int one = 1;
-          setsockopt(sv, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-          struct timeval tv{0, 400000};
-          setsockopt(sv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-          char buf[256];
-          ssize_t k = recv(sv, buf, sizeof(buf), 0);
-          if (k <= 0) {
-            ::close(sv);
-            usleep(300 * 1000);
-            continue;
+          note("attempt " + std::to_string(attempt) + ": no control socket after 30s, adb state '" +
+               adb.state() + "'");
+          if (attempt < 3) {
+            note("attempt " + std::to_string(attempt) + ": reconnecting the adb link before the next try");
+            ensure_online(45000, nullptr, log_path);
           }
-          int sc = socket(AF_INET, SOCK_STREAM, 0);
-          if (connect(sc, (sockaddr*)&sa, sizeof(sa)) != 0) {
-            ::close(sc);
-            ::close(sv);
-            usleep(300 * 1000);
-            continue;
-          }
-          setsockopt(sc, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-          tv = {0, 500000};
-          setsockopt(sc, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-          tv = {2, 0};
-          setsockopt(sv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-          {
-            std::lock_guard<std::mutex> rlk(read_mu_);
-            prebuf_.assign(buf, (size_t)k);
-          }
-          video_sock_ = sv;
-          sock_ = sc;
-          mode = "scrcpy";
-          last_error.clear();
-          return;
         }
         last_error = "scrcpy server did not open its control socket";
       } else {
