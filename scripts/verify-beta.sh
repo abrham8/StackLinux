@@ -22,6 +22,8 @@ PACKAGE="com.android.settings"
 LABEL="Settings"
 WAIT_MIN="${SL_VERIFY_WAIT_MIN:-20}"
 BACKEND="qemu"
+CPUS=4
+MEM_MB=4096
 SKIP_INSTALL=0
 DRY_RUN=0
 BASE="http://127.0.0.1:$PORT"
@@ -37,6 +39,8 @@ Usage: bash scripts/verify-beta.sh [options]
   --port <n>             daemon port (default \$SL_PORT or 19400)
   --wait <minutes>       how long to wait for the instance to boot (default 20)
   --backend <name>       backend for a new instance: qemu or waydroid (default qemu)
+  --cpus <n>             vCPUs for a new instance (default 4)
+  --mem <MB>             memory for a new instance in MB (default 4096)
   --skip-install         do not run scripts/install.sh when the image is missing
   --dry-run              print the plan and exit
   -h, --help             show this text
@@ -52,6 +56,8 @@ while [ "$#" -gt 0 ]; do
     --port) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; PORT="$2"; shift 2 ;;
     --wait) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; WAIT_MIN="$2"; shift 2 ;;
     --backend) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; BACKEND="$2"; shift 2 ;;
+    --cpus) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; CPUS="$2"; shift 2 ;;
+    --mem) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; MEM_MB="$2"; shift 2 ;;
     --skip-install) SKIP_INSTALL=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -71,6 +77,14 @@ if [ "$BACKEND" != "qemu" ] && [ "$BACKEND" != "waydroid" ]; then
   echo "Backend must be qemu or waydroid." >&2
   exit 2
 fi
+if [[ ! "$CPUS" =~ ^[0-9]+$ ]] || (( 10#$CPUS < 1 )); then
+  echo "CPUs must be a positive number." >&2
+  exit 2
+fi
+if [[ ! "$MEM_MB" =~ ^[0-9]+$ ]] || (( 10#$MEM_MB < 512 )); then
+  echo "Memory must be a number of MB from 512 or more." >&2
+  exit 2
+fi
 BASE="http://127.0.0.1:$PORT"
 
 PASS=0
@@ -82,7 +96,7 @@ note() { printf 'info: %s\n' "$*"; }
 if (( DRY_RUN )); then
   note "root: $ROOT"
   note "daemon: $BASE (start bin/stacklinuxd on port $PORT if it is not running)"
-  note "instance: $INSTANCE (create it with backend $BACKEND and boot it, wait up to $WAIT_MIN min)"
+  note "instance: $INSTANCE (create it with backend $BACKEND, $CPUS vCPU, $MEM_MB MB and boot it, wait up to $WAIT_MIN min)"
   note "benchmark: 6 s of display frames"
   [ -n "$APK" ] && note "install: $APK"
   note "own window: $PACKAGE ($LABEL - StackLinux)"
@@ -178,7 +192,7 @@ except Exception: print(0); raise SystemExit(0)
 print(sum(1 for i in d.get("instances", []) if i.get("id") == sys.argv[1]))' "$INSTANCE" "$status" 2>/dev/null || echo 0)"
 if [ "${have_instance:-0}" = "0" ]; then
   note "creating instance $INSTANCE (backend $BACKEND)"
-  created="$(api POST /api/instances "{\"id\":\"$INSTANCE\",\"name\":\"StackLinux Beta\",\"backend\":\"$BACKEND\",\"cpus\":2,\"mem_mb\":3072,\"width\":800,\"height\":600,\"renderer\":\"auto\"}")"
+  created="$(api POST /api/instances "{\"id\":\"$INSTANCE\",\"name\":\"StackLinux Beta\",\"backend\":\"$BACKEND\",\"cpus\":$CPUS,\"mem_mb\":$MEM_MB,\"width\":800,\"height\":600,\"renderer\":\"auto\"}")"
   if [ "$(json_field "$created" ok)" = "true" ]; then pass "create instance"; else fail "create instance: $(json_field "$created" error)"; fi
 else
   pass "instance $INSTANCE exists"
