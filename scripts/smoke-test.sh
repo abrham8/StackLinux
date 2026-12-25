@@ -71,6 +71,12 @@ fi
 [[ "$package_output" == *"PASS: plan is complete"* ]] || fail "package beta dry-run output"
 pass "test-package-beta --dry-run"
 
+if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
+  fail "release and README dry-run"
+fi
+[[ "$release_output" == *"matches tag"* ]] || fail "release and README dry-run output"
+pass "check-release --dry-run"
+
 if usage_output="$(bash "$ROOT/scripts/add-app.sh" 2>&1)"; then
   fail "add-app without arguments should fail"
 fi

@@ -72,3 +72,9 @@ jobs:
 
       - name: Packaged beta smoke test
         run: bash scripts/test-package-beta.sh
+
+      - name: Beta release matches README
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/check-release.sh
