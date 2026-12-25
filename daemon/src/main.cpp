@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 
 #include "adb.hpp"
+#include "decoder_budget.hpp"
 #include "frame_shm.hpp"
 #include "http.hpp"
 #include "input.hpp"
@@ -32,6 +33,20 @@ static std::string g_sys;    // toolchain sys root (SL_SYS)
 static int g_daemon_port = 19400;
 static int64_t g_started_ms = wall_ms();
 static constexpr int64_t kDefaultBootTimeoutMs = 1800000;
+
+static int decoder_budget_max() {
+  const char* value = getenv("SL_MAX_DECODERS");
+  if (value && *value) {
+    char* end = nullptr;
+    long parsed = strtol(value, &end, 10);
+    if (end != value && *end == '\0' && parsed > 0)
+      return (int)std::min<long>(parsed, std::numeric_limits<int>::max());
+  }
+  long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+  return (int)std::max<long>(1, std::min<long>(8, cpus > 0 ? cpus / 2 : 1));
+}
+
+static sl::DecoderBudget g_decoder_budget(decoder_budget_max());
 
 static int64_t boot_timeout_ms() {
   const char* value = getenv("SL_BOOT_TIMEOUT_MS");
@@ -1118,10 +1133,12 @@ static void stream_writer(StreamWriterCtx ctx) {
 }
 
 // Real-time path: scrcpy H.264 stream -> ffmpeg decoder -> RGBA frames.
-// Returns 0 when the instance stopped, 1 when the stream failed.
+// Returns 0 when stopped, 1 when the stream failed, and 2 when no decoder slot is available.
 static int stream_loop(Instance* I, std::string& why, const std::string& decode_mode,
-                       int64_t& healthy_ms) {
+                       int64_t& healthy_ms, int& limit_active, int& limit_maximum) {
   healthy_ms = 0;
+  limit_active = 0;
+  limit_maximum = 0;
   unsigned char meta[69];
   if (!stream_read_exact(I, (char*)meta, sizeof(meta), wall_ms() + 4000)) {
     why = "scrcpy video header timeout";
@@ -1136,6 +1153,12 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   int in_pipe[2], out_pipe[2];
   if (pipe(in_pipe) != 0) { why = "pipe failed"; return 1; }
   if (pipe(out_pipe) != 0) { close(in_pipe[0]); close(in_pipe[1]); why = "pipe failed"; return 1; }
+  sl::DecoderSlot decoder_slot;
+  if (!decoder_slot.acquire(g_decoder_budget, limit_active, limit_maximum)) {
+    close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
+    why = "decoder limit reached";
+    return 2;
+  }
   const char* threads_env = getenv("SL_FFMPEG_THREADS");
   std::string threads = (threads_env && *threads_env) ? threads_env : "auto";
   if (threads != "1" && threads != "2" && threads != "auto") threads = "auto";
@@ -1323,6 +1346,12 @@ static void screencap_loop(Instance* I) {
 static void display_flow(Instance* I) {
   const char* env = getenv("SL_DISPLAY");
   std::string pref = (env && *env) ? env : "stream";
+  bool decoder_limit_logged = false;
+  auto log_decoder_limit = [&](int active, int maximum) {
+    if (decoder_limit_logged) return;
+    decoder_limit_logged = true;
+    logmsg("[" + I->id + "] " + sl::decoder_limit_message(active, maximum));
+  };
   if (pref != "screencap") {
     std::string why;
     if (I->input.mode != "scrcpy") {
@@ -1341,15 +1370,20 @@ static void display_flow(Instance* I) {
       bool try_vaapi = decode_pref == "vaapi" && have_vaapi();
       std::string stream_mode = try_vaapi ? "vaapi" : "software";
       int64_t healthy_ms = 0;
-      int r = stream_loop(I, why, stream_mode, healthy_ms);
+      int limit_active = 0, limit_maximum = 0;
+      int r = stream_loop(I, why, stream_mode, healthy_ms, limit_active, limit_maximum);
+      if (r == 2) {
+        log_decoder_limit(limit_active, limit_maximum);
+        why = "decoder limit reached";
+      }
       if (r == 0) return;
-      if (try_vaapi && I->running && I->display_on) {
+      if (r != 2 && try_vaapi && I->running && I->display_on) {
         logmsg("[" + I->id + "] VAAPI decode failed (" + why + "); switching to software decode");
         why = "VAAPI decode failed (" + why + ")";
         stream_mode = "software";
       }
       int restart_attempts = 0;
-      while (I->running && I->display_on && restart_attempts < 3) {
+      while (r != 2 && I->running && I->display_on && restart_attempts < 3) {
         if (healthy_ms >= 30000) restart_attempts = 0;
         const int delay_s = 1 << restart_attempts;
         ++restart_attempts;
@@ -1373,7 +1407,11 @@ static void display_flow(Instance* I) {
           healthy_ms = 0;
           continue;
         }
-        r = stream_loop(I, why, stream_mode, healthy_ms);
+        r = stream_loop(I, why, stream_mode, healthy_ms, limit_active, limit_maximum);
+        if (r == 2) {
+          log_decoder_limit(limit_active, limit_maximum);
+          why = "decoder limit reached";
+        }
         if (r == 0) return;
       }
       if (!I->running || !I->display_on) return;
@@ -1884,10 +1922,12 @@ int main(int argc, char** argv) {
   HttpServer srv;
 
   srv.route("GET", "/api/status", [&](const HttpReq&) {
+    auto decoders = g_decoder_budget.counts();
     json j{{"ok", true}, {"name", "stacklinuxd"}, {"version", "1.0.0"}, {"pid", getpid()},
            {"uptime_s", (wall_ms() - g_started_ms) / 1000}, {"rss_kb", proc_rss_kb(getpid())},
            {"display_path", active_display_path()}, {"decode_mode", active_decode_mode()},
            {"display_error", active_display_error()}, {"display_restarts", active_display_restarts()},
+           {"decoders_active", decoders.first}, {"decoders_max", decoders.second},
            {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
     return from_json(j);
   });
