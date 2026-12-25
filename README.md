@@ -358,6 +358,9 @@ docker run -d --name redroid --privileged \
 
 ## Troubleshooting
 
+- **The daemon crashed while an instance was running.** Stale QEMU and scrcpy
+  decoder processes and their runtime sockets are cleaned up automatically on
+  the next daemon start.
 - **The game window is slow (a few frames per second).** Check the `display_path`
   field of `GET /api/status` and of the instance summary. `stream` is the fast
   path and needs `ffmpeg` on `PATH`; `screencap` means the fast path failed and
