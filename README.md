@@ -186,6 +186,22 @@ select an installed app, then use **Own window** to open a separate resizable
 desktop window. QEMU windows show the instance screen and remember their size
 and position per package in `~/.config/stacklinux/config.json`.
 
+## Start a game from the desktop
+
+Create a desktop-menu entry for an installed app with
+`bash scripts/make-shortcut.sh <instance> <package> [label]`, or use
+**Create desktop shortcut** in the launcher's instance menu. The shortcut
+starts the app in its own StackLinux window. Use `--list` to show StackLinux
+entries or `--remove <instance> <package>` to remove one. The underlying
+launcher is also available directly:
+
+```sh
+bash scripts/own-window.sh [--port <port>] [--wait <seconds>] <instance> <package>
+```
+
+It waits up to 60 seconds by default for the instance to finish booting and
+uses daemon port `19400` by default.
+
 ## Daemon HTTP API
 
 The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
@@ -293,6 +309,8 @@ docker run -d --name redroid --privileged \
 - Launcher design based on AndroidBox by Wolklaw, MIT.
 - `viewer/stacklinux-viewer.cpp` — the X11 host window.
 - `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
+- `scripts/make-shortcut.sh` — create, list or remove desktop-menu shortcuts.
+- `scripts/own-window.sh` — open an installed app in its own window.
 - `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window).
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
