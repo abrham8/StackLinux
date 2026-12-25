@@ -75,7 +75,7 @@ class InputChannel {
       // A software-emulated guest can drop the adb link while it finishes
       // booting ("device offline"), so make the link healthy again first.
       std::string online_error;
-      if (!ensure_online(90000, &online_error)) {
+      if (!ensure_online(90000, &online_error, log_path)) {
         last_error = "scrcpy input needs the device online (" + online_error + ")";
         mode = "adb";
         return;
@@ -212,21 +212,32 @@ class InputChannel {
  private:
   // Wait until "adb get-state" reports "device", reconnecting the tcp link when
   // the guest went offline. A tcg boot often leaves the link in that state.
-  bool ensure_online(int timeout_ms, std::string* error) {
+  bool ensure_online(int timeout_ms, std::string* error, const std::string& log_path = "") {
     const int64_t end = now_ms() + timeout_ms;
     int tries = 0;
+    auto note = [&](const std::string& s) {
+      if (!log_path.empty()) append_file(log_path, "[input] " + s + "\n");
+    };
     while (true) {
       const std::string st = adb.state();
-      if (st == "device") return true;
+      if (st == "device") {
+        if (tries > 0) note("adb online after " + std::to_string(tries) + " tries");
+        return true;
+      }
       if (now_ms() >= end) {
+        note("adb still not online: state '" + st + "' after " + std::to_string(tries) + " tries");
         if (error) *error = "device state is '" + (st.empty() ? std::string("unknown") : st) + "'";
         return false;
       }
-      if (tries % 3 == 0 && !adb.serial.empty()) {
-        adb.disconnect(adb.serial);
-        adb.connect(adb.serial);
-      }
       ++tries;
+      if (tries == 1 || tries % 3 == 0) {
+        bool ok = false;
+        if (!adb.serial.empty()) {
+          adb.disconnect(adb.serial);
+          ok = adb.connect(adb.serial);
+        }
+        note("try " + std::to_string(tries) + ": state '" + st + "', reconnect " + (ok ? "ok" : "failed"));
+      }
       usleep(2000 * 1000);
     }
   }
