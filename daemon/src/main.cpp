@@ -350,6 +350,8 @@ struct Instance {
   std::string gpu_used, accel_used;
   std::string display_path = "none";  // stream | screencap | none
   std::string decode_mode = "none";   // software | vaapi | none
+  std::string display_error;
+  uint64_t display_restarts = 0;
   Adb adb;
   InputChannel input;
   KeymapEngine km;
@@ -387,7 +389,8 @@ struct Instance {
            {"cpus", cpus}, {"mem_mb", mem_mb}, {"width", width}, {"height", height}, {"dpi", dpi},
            {"renderer", (renderer_used.empty() || state == "stopped") ? renderer : renderer_used},
            {"gpu", gpu_used}, {"accel", accel_used}, {"display_path", display_path},
-           {"decode_mode", decode_mode}, {"adb_port", adb_port},
+           {"decode_mode", decode_mode}, {"display_error", display_error},
+           {"display_restarts", display_restarts}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
@@ -905,6 +908,16 @@ static void set_decode_mode(Instance* I, const std::string& mode) {
   I->decode_mode = mode;
 }
 
+static void set_display_error(Instance* I, const std::string& error) {
+  std::lock_guard<std::mutex> lk(I->mu);
+  I->display_error = error;
+}
+
+static void count_display_restart(Instance* I) {
+  std::lock_guard<std::mutex> lk(I->mu);
+  ++I->display_restarts;
+}
+
 // Publish one RGBA frame to the shared-memory ring.
 static void frame_shm_publish(Instance* I, const unsigned char* data, int w, int h) {
   if (!data || w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
@@ -963,10 +976,11 @@ static void frame_shm_clear(Instance* I) {
 
 // Read exactly n bytes from the scrcpy video stream. Returns false on EOF/error,
 // when the instance stops, or after deadline_ms (0 means no deadline).
-static bool stream_read_exact(Instance* I, char* out, size_t n, int64_t deadline_ms) {
+static bool stream_read_exact(Instance* I, char* out, size_t n, int64_t deadline_ms,
+                              const std::atomic<bool>* stop = nullptr) {
   size_t got = 0;
   while (got < n) {
-    if (!I->running || !I->display_on) return false;
+    if (!I->running || !I->display_on || (stop && stop->load())) return false;
     if (deadline_ms > 0 && wall_ms() > deadline_ms) return false;
     ssize_t k = I->input.read_video(out + got, n - got);
     if (k > 0) { got += (size_t)k; continue; }
@@ -988,7 +1002,7 @@ static void stream_writer(StreamWriterCtx ctx) {
   std::vector<char> hdr(12);
   std::vector<char> buf(65536);
   while (!ctx.stop->load() && ctx.inst->running && ctx.inst->display_on) {
-    if (!stream_read_exact(ctx.inst, hdr.data(), 12, 0)) break;
+    if (!stream_read_exact(ctx.inst, hdr.data(), 12, 0, ctx.stop)) break;
     uint32_t size = rd_be32((const unsigned char*)hdr.data() + 8);
     if (size == 0) continue;
     if (size > (32u << 20)) break;
@@ -997,7 +1011,7 @@ static void stream_writer(StreamWriterCtx ctx) {
     while (left > 0) {
       if (ctx.stop->load()) return;
       size_t want = std::min(left, buf.size());
-      if (!stream_read_exact(ctx.inst, buf.data(), want, 0)) { failed = true; break; }
+      if (!stream_read_exact(ctx.inst, buf.data(), want, 0, ctx.stop)) { failed = true; break; }
       size_t off = 0;
       while (off < want) {
         ssize_t w = write(ctx.in_fd, buf.data() + off, want - off);
@@ -1014,8 +1028,10 @@ static void stream_writer(StreamWriterCtx ctx) {
 }
 
 // Real-time path: scrcpy H.264 stream -> ffmpeg decoder -> RGBA frames.
-// Returns 0 when the instance stopped, 1 when the stream failed (caller falls back).
-static int stream_loop(Instance* I, std::string& why, const std::string& decode_mode) {
+// Returns 0 when the instance stopped, 1 when the stream failed.
+static int stream_loop(Instance* I, std::string& why, const std::string& decode_mode,
+                       int64_t& healthy_ms) {
+  healthy_ms = 0;
   unsigned char meta[69];
   if (!stream_read_exact(I, (char*)meta, sizeof(meta), wall_ms() + 4000)) {
     why = "scrcpy video header timeout";
@@ -1065,6 +1081,12 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   }
   close(in_pipe[0]);
   close(out_pipe[1]);
+  const std::string pid_path = I->run_dir() + "/ffmpeg.pid";
+  int pid_fd = open(pid_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (pid_fd >= 0) {
+    dprintf(pid_fd, "%d\n", (int)pid);
+    close(pid_fd);
+  }
   std::atomic<bool> stop_writer{false};
   StreamWriterCtx ctx{I, in_pipe[1], &stop_writer};
   std::thread writer(stream_writer, ctx);
@@ -1074,9 +1096,20 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   size_t got = 0;
   int64_t first_deadline = wall_ms() + 8000;
   int64_t last_ms = 0;
+  int64_t first_frame_ms = 0;
   bool first = true;
+  bool child_reaped = false;
+  int child_status = 0;
   why.clear();
   while (I->running && I->display_on) {
+    pid_t waited = waitpid(pid, &child_status, WNOHANG);
+    if (waited == pid) {
+      child_reaped = true;
+      if (WIFEXITED(child_status)) why = "ffmpeg decoder exited (status " + std::to_string(WEXITSTATUS(child_status)) + ")";
+      else if (WIFSIGNALED(child_status)) why = "ffmpeg decoder exited (signal " + std::to_string(WTERMSIG(child_status)) + ")";
+      else why = "ffmpeg decoder exited";
+      break;
+    }
     struct pollfd pf{out_pipe[0], POLLIN, 0};
     int pr = poll(&pf, 1, 100);
     if (pr < 0) {
@@ -1086,6 +1119,7 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     }
     if (pr == 0) {
       if (first && wall_ms() > first_deadline) { why = "no decoded frames"; break; }
+      if (!first && wall_ms() - last_ms > 5000) { why = "scrcpy video stream stalled"; break; }
       continue;
     }
     if (pf.revents & (POLLERR | POLLNVAL)) { why = "decoder pipe error"; break; }
@@ -1124,8 +1158,11 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     frame_shm_publish(I, I->rgba.data(), vw, vh);
     frame_buf.resize(frame_size);
     last_ms = now;
+    if (first_frame_ms == 0) first_frame_ms = now;
+    healthy_ms = now - first_frame_ms;
     if (first) {
       first = false;
+      set_display_error(I, "");
       set_display_path(I, "stream");
       set_decode_mode(I, decode_mode);
       logmsg("[" + I->id + "] display path: stream (scrcpy video + ffmpeg h264, " +
@@ -1135,11 +1172,27 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   bool stopped = !I->running || !I->display_on;
   stop_writer = true;
   close(in_pipe[1]);
-  kill(pid, SIGTERM);
+  if (!child_reaped) {
+    pid_t waited = waitpid(pid, &child_status, WNOHANG);
+    if (waited == pid) {
+      child_reaped = true;
+      if (!stopped) {
+        if (WIFEXITED(child_status)) why = "ffmpeg decoder exited (status " + std::to_string(WEXITSTATUS(child_status)) + ")";
+        else if (WIFSIGNALED(child_status)) why = "ffmpeg decoder exited (signal " + std::to_string(WTERMSIG(child_status)) + ")";
+        else why = "ffmpeg decoder exited";
+      }
+    } else {
+      kill(pid, SIGTERM);
+    }
+  }
   close(out_pipe[0]);
   if (writer.joinable()) writer.join();
-  int wst = 0;
-  waitpid(pid, &wst, 0);
+  if (!child_reaped) {
+    while (waitpid(pid, &child_status, 0) < 0 && errno == EINTR) {}
+  }
+  bool pid_ok = false;
+  std::string recorded_pid = read_file(pid_path, &pid_ok);
+  if (pid_ok && trim(recorded_pid) == std::to_string((int)pid)) unlink(pid_path.c_str());
   if (stopped) return 0;
   if (why.empty()) why = "stream stopped unexpectedly";
   return 1;
@@ -1196,10 +1249,26 @@ static void display_flow(Instance* I) {
       // test laptop. VAAPI is used only when SL_DECODE=vaapi asks for it.
       if (decode_pref != "software" && decode_pref != "vaapi") decode_pref = "software";
       bool try_vaapi = decode_pref == "vaapi" && have_vaapi();
-      int r = stream_loop(I, why, try_vaapi ? "vaapi" : "software");
+      std::string stream_mode = try_vaapi ? "vaapi" : "software";
+      int64_t healthy_ms = 0;
+      int r = stream_loop(I, why, stream_mode, healthy_ms);
       if (r == 0) return;
       if (try_vaapi && I->running && I->display_on) {
-        logmsg("[" + I->id + "] VAAPI decode failed (" + why + "); restarting scrcpy for software decode");
+        logmsg("[" + I->id + "] VAAPI decode failed (" + why + "); switching to software decode");
+        why = "VAAPI decode failed (" + why + ")";
+        stream_mode = "software";
+      }
+      int restart_attempts = 0;
+      while (I->running && I->display_on && restart_attempts < 3) {
+        if (healthy_ms >= 30000) restart_attempts = 0;
+        const int delay_s = 1 << restart_attempts;
+        ++restart_attempts;
+        set_display_error(I, why);
+        count_display_restart(I);
+        logmsg("[" + I->id + "] display stream failed: " + why + "; restarting (" +
+               std::to_string(restart_attempts) + "/3) in " + std::to_string(delay_s) + "s");
+        for (int i = 0; i < delay_s * 10 && I->running && I->display_on; ++i) usleep(100 * 1000);
+        if (!I->running || !I->display_on) return;
         bool input_ready = false;
         std::string input_error;
         {
@@ -1209,16 +1278,18 @@ static void display_flow(Instance* I) {
           input_ready = I->input.mode == "scrcpy";
           input_error = I->input.last_error;
         }
-        if (input_ready) {
-          std::string software_why;
-          r = stream_loop(I, software_why, "software");
-          if (r == 0) return;
-          why = "VAAPI failed (" + why + "); software decode failed (" + software_why + ")";
-        } else {
-          why += "; could not restart scrcpy for software decode: " + input_error;
+        if (!input_ready) {
+          why = "could not restart scrcpy: " + input_error;
+          healthy_ms = 0;
+          continue;
         }
+        r = stream_loop(I, why, stream_mode, healthy_ms);
+        if (r == 0) return;
       }
+      if (!I->running || !I->display_on) return;
+      set_display_error(I, why);
     }
+    if (!why.empty()) set_display_error(I, why);
     logmsg("[" + I->id + "] display stream unavailable (" + why + "); falling back to screencap");
   }
   set_display_path(I, "screencap");
@@ -1268,6 +1339,7 @@ static void stop_instance(Instance* I) {
   I->state = "stopped";
   I->display_path = "none";
   I->decode_mode = "none";
+  I->display_error.clear();
   I->boot_completed = false;
   if (was) logmsg("[" + I->id + "] stopped");
 }
@@ -1302,6 +1374,8 @@ static bool start_instance(Instance* I) {
     I->renderer_used.clear();
     I->display_path = "none";
     I->decode_mode = "none";
+    I->display_error.clear();
+    I->display_restarts = 0;
   }
   if (I->backend == "waydroid") I->boot_thr = std::thread([I]() { waydroid_flow(I); });
   else I->boot_thr = std::thread([I]() { boot_flow(I); });
@@ -1364,6 +1438,22 @@ static std::string active_decode_mode() {
     if (kv.second->display_path != "" && kv.second->display_path != "none") return kv.second->decode_mode;
   }
   return "none";
+}
+static std::string active_display_error() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (auto& kv : g_inst) {
+    std::lock_guard<std::mutex> l2(kv.second->mu);
+    if (kv.second->display_path != "" && kv.second->display_path != "none") return kv.second->display_error;
+  }
+  return "";
+}
+static uint64_t active_display_restarts() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (auto& kv : g_inst) {
+    std::lock_guard<std::mutex> l2(kv.second->mu);
+    if (kv.second->display_path != "" && kv.second->display_path != "none") return kv.second->display_restarts;
+  }
+  return 0;
 }
 static json err_json(const std::string& msg, int code = 400) {
   return json{{"error", msg}, {"ok", false}, {"_status", code}};
@@ -1697,6 +1787,7 @@ int main(int argc, char** argv) {
     json j{{"ok", true}, {"name", "stacklinuxd"}, {"version", "1.0.0"}, {"pid", getpid()},
            {"uptime_s", (wall_ms() - g_started_ms) / 1000}, {"rss_kb", proc_rss_kb(getpid())},
            {"display_path", active_display_path()}, {"decode_mode", active_decode_mode()},
+           {"display_error", active_display_error()}, {"display_restarts", active_display_restarts()},
            {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
     return from_json(j);
   });
