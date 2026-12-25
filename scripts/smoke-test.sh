@@ -120,6 +120,14 @@ fi
   fail "boot timeout dry-run output"
 pass "test-boot-timeout --dry-run"
 
+if ! stale_cleanup_output="$(bash "$ROOT/scripts/test-stale-cleanup.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$stale_cleanup_output" >&2
+  fail "stale process cleanup dry-run"
+fi
+[[ "$stale_cleanup_output" == *"PASS: stale QEMU and scrcpy decoder reclaimed; unrelated sleep process preserved"* ]] ||
+  fail "stale process cleanup dry-run output"
+pass "test-stale-cleanup --dry-run"
+
 PORT=""
 p=19450
 while [ "$p" -lt 20000 ]; do

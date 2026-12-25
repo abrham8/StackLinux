@@ -52,6 +52,9 @@ jobs:
       - name: Boot timeout dry run
         run: bash scripts/test-boot-timeout.sh --dry-run
 
+      - name: Stale process cleanup dry run
+        run: bash scripts/test-stale-cleanup.sh --dry-run
+
       - name: Decoder limit dry run
         run: bash scripts/test-decoder-limit.sh --dry-run
 
