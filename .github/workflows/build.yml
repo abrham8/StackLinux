@@ -69,3 +69,6 @@ jobs:
 
       - name: Beta verify planner
         run: bash scripts/verify-beta.sh --dry-run
+
+      - name: Packaged beta smoke test
+        run: bash scripts/test-package-beta.sh
