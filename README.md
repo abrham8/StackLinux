@@ -50,6 +50,10 @@ It starts the daemon when it is not running, waits for the instance to boot,
 measures the display frame rate, opens one app in its own desktop window and
 writes `logs/verify-beta.json`. It exits 0 when every check passed.
 
+The frame rate is measured after a 3 second warm-up, because the first frames
+right after boot are slow. `--bench <seconds>` sets the measured window (default
+10).
+
 ## What works now
 
 - Android 9 (Android-x86 9.0-r2, x86_64, API 28) boots in QEMU.
@@ -357,7 +361,7 @@ docker run -d --name redroid --privileged \
 - `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
 - `scripts/make-shortcut.sh` — create, list or remove desktop-menu shortcuts.
 - `scripts/own-window.sh` — open an installed app in its own window.
-- `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096).
+- `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096; frame rate is measured after a warm-up, `--bench <seconds>` default 10).
 - `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
