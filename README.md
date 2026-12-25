@@ -57,11 +57,12 @@ writes `logs/verify-beta.json`. It exits 0 when every check passed.
 - The host window mirrors the Android screen, like scrcpy. The daemon
   receives the scrcpy H.264 video stream and decodes it in real time with the
   host `ffmpeg` program (raw RGBA frames over pipes, no disk writes). If the
-  stream cannot start, or `ffmpeg` is missing, it falls back automatically to
-  `adb exec-out screencap`. Keyboard, mouse and touch input go through the
-  scrcpy control connection. Pick the path with `SL_DISPLAY=stream|screencap`;
-  `/api/status` and instance summaries report the active `display_path` and
-  `decode_mode` (`software`, `vaapi` or `none`).
+  stream stops or `ffmpeg` exits, it attempts to restart the stream up to
+  three times before falling back automatically to `adb exec-out screencap`.
+  Keyboard, mouse and touch input go through the scrcpy control connection.
+  Pick the path with `SL_DISPLAY=stream|screencap`; `/api/status` and instance
+  summaries report the active `display_path`, `decode_mode` (`software`,
+  `vaapi` or `none`), `display_error`, and `display_restarts`.
 - The daemon also publishes each frame in a POSIX shared-memory ring (two
   slots, header with magic, version, size and sequence number, named per port
   and instance). The viewer mmaps it and renders each new frame as fast as the
@@ -220,7 +221,7 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances, `display_path` (`stream` or `screencap`) and active `decode_mode` (`software`, `vaapi` or `none`) |
+| `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances, and active `display_path`, `decode_mode`, `display_error` and `display_restarts` |
 | `GET /api/instances` | List instances |
 | `POST /api/instances` | Create an instance (`id`, `cpus`, `mem_mb`, `renderer`, ...) |
 | `GET /api/instances/:id` | One instance and its runtime state |
@@ -251,6 +252,30 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 | `GET /api/benchmarks` | Past benchmark results |
 | `GET /api/logs?lines=120` | Recent daemon log lines |
 | `POST /api/shutdown` | Stop all instances and exit the daemon |
+
+`/api/status` includes these display fields at the top level and in every
+instance summary. For example:
+
+```json
+{
+  "display_path": "stream",
+  "decode_mode": "software",
+  "display_error": "",
+  "display_restarts": 0,
+  "instances": [
+    {
+      "display_path": "stream",
+      "decode_mode": "software",
+      "display_error": "",
+      "display_restarts": 0
+    }
+  ]
+}
+```
+
+`display_error` is empty while the display is healthy; during recovery or
+after fallback it explains the most recent stream failure. `display_restarts`
+counts stream restart attempts for the current instance run.
 
 New instances use the detected backend by default. Pass `"backend":"qemu"` or
 `"backend":"waydroid"` to `POST /api/instances` to select one explicitly; the
@@ -323,6 +348,7 @@ docker run -d --name redroid --privileged \
 - `scripts/make-shortcut.sh` — create, list or remove desktop-menu shortcuts.
 - `scripts/own-window.sh` — open an installed app in its own window.
 - `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096).
+- `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
 - `scripts/start-xvfb.sh` — starts a virtual X display when there is no desktop.
@@ -337,6 +363,10 @@ docker run -d --name redroid --privileged \
   the daemon fell back. Force it with `SL_DISPLAY=stream` or
   `SL_DISPLAY=screencap`. The daemon log names the decode error. Compare two
   settings with `sh scripts/bench-display.sh`.
+- **The display stream stops updating.** The daemon now restarts the stream
+  automatically when ffmpeg exits or frames stall, then falls back to
+  screencap after three failed restarts. `display_error` in the API explains
+  the current/recent display failure and is empty when healthy.
 - **A new instance stays at "starting".** The daemon picks a backend from the
   host. Force the tested one with `scripts/verify-beta.sh --backend qemu`, or
   pass `"backend": "qemu"` in the `POST /api/instances` body.

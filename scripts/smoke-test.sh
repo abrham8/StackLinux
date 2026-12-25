@@ -7,6 +7,12 @@ cd "$ROOT"
 pass() { printf 'PASS: %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
+if ! recovery_output="$(bash "$ROOT/scripts/test-stream-recover.sh" --dry-run 2>&1)"; then
+  fail "stream recovery dry-run"
+fi
+[[ "$recovery_output" == *"Dry run; no processes will be changed."* ]] || fail "stream recovery dry-run output"
+pass "test-stream-recover --dry-run"
+
 if ! dry_output="$(bash "$ROOT/scripts/install.sh" --dry-run 2>&1)"; then
   fail "install dry-run"
 fi
@@ -263,6 +269,11 @@ if [[ "$(cat "$TMP_HOME/response.json")" != *'"decode_mode":"none"'* ]]; then
   fail "GET /api/status decode_mode"
 fi
 pass "GET /api/status decode_mode"
+if [[ "$(cat "$TMP_HOME/response.json")" != *'"display_error":""'* ||
+      "$(cat "$TMP_HOME/response.json")" != *'"display_restarts":0'* ]]; then
+  fail "GET /api/status display recovery fields"
+fi
+pass "GET /api/status display recovery fields"
 http_check "GET /api/instances" GET /api/instances
 http_check "POST /api/instances" POST /api/instances '{"name":"smoke-test"}'
 http_check "GET /api/instances after create" GET /api/instances
@@ -271,6 +282,11 @@ if [[ "$(cat "$TMP_HOME/response.json")" != *'"smoke-test"'* ]]; then
   fail "created instance not listed in /api/instances"
 fi
 pass "created instance present in /api/instances"
+if [[ "$(cat "$TMP_HOME/response.json")" != *'"display_error":""'* ||
+      "$(cat "$TMP_HOME/response.json")" != *'"display_restarts":0'* ]]; then
+  fail "instance summary display recovery fields"
+fi
+pass "instance summary display recovery fields"
 
 code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 5 -X POST \
   -H 'Content-Type: application/json' -d '{"package":"org.example.game"}' \
