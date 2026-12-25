@@ -7,6 +7,15 @@ it in a window on your Linux desktop.
 This project is in beta. The basic demo works (boot Android, open one app,
 use keyboard and mouse), but it is not ready for regular gaming use yet.
 
+## Download the beta
+
+The current beta is **StackLinux beta 0.1**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.0-beta>
+
+Download `stacklinux-beta-20261225.tar.gz` from that release, unpack it and
+follow `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during
+the first setup.
+
 ## Quick start
 
 Install StackLinux and start the demo:
@@ -320,16 +329,18 @@ docker run -d --name redroid --privileged \
 
 ## Known limits
 
-- Software rendering is slow: without KVM and a GPU, the display updates at
-  about half a frame per second, and boot can take minutes. This is not
-  usable for games yet.
+- Without KVM and a GPU, boot takes minutes and the display updates slowly.
+  With KVM the display stream reached about 80 fps at 800x600 and 37-38 fps at
+  1280x720 in a test laptop, and the viewer window showed 48-53 fps. The limit
+  is one ffmpeg H.264 decoder plus the guest software renderer.
 - Waydroid app start/stop and app launch are implemented but have not been
   exercised on a real Linux desktop with a Waydroid installation. QEMU remains
   the tested path in the current development environment.
 - ARM-only Android apps require the optional translation installation below;
   ARM app compatibility is not yet verified.
-- The launcher hub (`build/stacklinux-launcher`) needs a display, and per-app
-  windows need Waydroid; QEMU keeps one shared viewer window.
+- The launcher hub (`build/stacklinux-launcher`) needs a display. Per-app
+  windows work on QEMU and Waydroid; each QEMU app window keeps its own size
+  and position per package.
 - First boot is slow even with KVM (Android compiles bundled apps), and
   killing QEMU by hand makes the next boot slower still.
 
