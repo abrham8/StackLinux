@@ -223,6 +223,32 @@ static bool proc_alive(pid_t pid) {
   return state != 'Z' && state != 'X' && state != 'x';
 }
 
+static std::string proc_exe_basename(pid_t pid) {
+  char path[4096];
+  ssize_t length = readlink(("/proc/" + std::to_string((int)pid) + "/exe").c_str(),
+                            path, sizeof(path) - 1);
+  if (length <= 0) return "";
+  path[length] = '\0';
+  std::string exe(path);
+  size_t slash = exe.find_last_of('/');
+  return exe.substr(slash == std::string::npos ? 0 : slash + 1);
+}
+
+static bool process_mentions_instance_dir(pid_t pid, const std::string& run_dir) {
+  return read_file("/proc/" + std::to_string((int)pid) + "/cmdline")
+      .find(run_dir + "/") != std::string::npos;
+}
+
+static bool stop_stale_process(pid_t pid) {
+  if (!proc_alive(pid) || kill(pid, SIGTERM) != 0) return false;
+  for (int i = 0; i < 40 && proc_alive(pid); ++i) usleep(50000);
+  if (proc_alive(pid)) {
+    kill(pid, SIGKILL);
+    for (int i = 0; i < 40 && proc_alive(pid); ++i) usleep(50000);
+  }
+  return true;
+}
+
 static int64_t proc_rss_kb(pid_t pid) {
   std::string s = read_file("/proc/" + std::to_string(pid) + "/status");
   auto p = s.find("VmRSS:");
@@ -1524,6 +1550,42 @@ static bool start_instance(Instance* I) {
 static std::mutex g_mu;
 static std::map<std::string, std::shared_ptr<Instance>> g_inst;
 static int g_last_adb_port = 15557, g_last_scrcpy_port = 27183;
+static std::atomic<int> g_reclaimed{0};
+
+static pid_t pid_from_file(const std::string& path) {
+  std::string text = trim(read_file(path));
+  if (text.empty()) return 0;
+  char* end = nullptr;
+  long value = strtol(text.c_str(), &end, 10);
+  if (end == text.c_str() || *end != '\0' || value <= 1 ||
+      value > std::numeric_limits<pid_t>::max()) return 0;
+  return (pid_t)value;
+}
+
+static void reclaim_instance_processes(const std::shared_ptr<Instance>& I) {
+  const std::string rd = I->run_dir();
+  pid_t qemu_pid = pid_from_file(rd + "/vm.pid");
+  if (qemu_pid > 1 && proc_alive(qemu_pid) &&
+      proc_exe_basename(qemu_pid) == "qemu-system-x86_64" &&
+      process_mentions_instance_dir(qemu_pid, rd) && stop_stale_process(qemu_pid)) {
+    ++g_reclaimed;
+    logmsg("[" + I->id + "] reclaimed stale process " + std::to_string((int)qemu_pid));
+  }
+
+  pid_t ffmpeg_pid = pid_from_file(rd + "/ffmpeg.pid");
+  if (ffmpeg_pid > 1 && proc_alive(ffmpeg_pid) &&
+      proc_exe_basename(ffmpeg_pid) == "ffmpeg" && stop_stale_process(ffmpeg_pid)) {
+    ++g_reclaimed;
+    logmsg("[" + I->id + "] reclaimed stale process " + std::to_string((int)ffmpeg_pid));
+  }
+
+  for (auto f : {"qmp.sock", "serial.sock", "vm.pid", "ffmpeg.pid"}) unlink((rd + "/" + f).c_str());
+  I->running = false;
+  I->display_on = false;
+  I->qemu_pid = 0;
+  I->boot_completed = false;
+  I->state = "stopped";
+}
 
 static void save_instances() {
   json arr = json::array();
@@ -1912,6 +1974,7 @@ int main(int argc, char** argv) {
     mkdirs(g_home + d);
   seed_default_keymaps();
   load_instances();
+  for (auto& kv : g_inst) reclaim_instance_processes(kv.second);
   logmsg("stacklinuxd starting: home=" + g_home + " root=" + g_root + " sys=" + g_sys + " port=" + std::to_string(port));
   {
     json caps = host_caps();
@@ -1928,7 +1991,7 @@ int main(int argc, char** argv) {
            {"display_path", active_display_path()}, {"decode_mode", active_decode_mode()},
            {"display_error", active_display_error()}, {"display_restarts", active_display_restarts()},
            {"decoders_active", decoders.first}, {"decoders_max", decoders.second},
-           {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
+           {"reclaimed", g_reclaimed.load()}, {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
     return from_json(j);
   });
 
