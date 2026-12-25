@@ -650,6 +650,9 @@ static void boot_flow(Instance* I) {
                        "console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm androidboot.selinux=permissive "
                        "vga=788 " + std::to_string(I->width) + "x" + std::to_string(I->height);
   std::vector<std::string> argv{qemu_bin(), "-name", "stacklinux-" + I->id, "-L", g_sys + "/usr/share/qemu"};
+  const std::string qemu_log = rd + "/qemu.log";
+  rotate_log_file(qemu_log);
+  argv.insert(argv.end(), {"-D", qemu_log});
   if (kvm) { argv.insert(argv.end(), {"-accel", "kvm", "-cpu", "host"}); }
   else { argv.insert(argv.end(), {"-accel", "tcg,thread=multi", "-cpu", "max"}); }
   argv.insert(argv.end(), {"-smp", std::to_string(I->cpus), "-m", std::to_string(I->mem_mb),
@@ -1189,6 +1192,8 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   std::string threads = (threads_env && *threads_env) ? threads_env : "auto";
   if (threads != "1" && threads != "2" && threads != "auto") threads = "auto";
   const char* thread_count = threads == "auto" ? "0" : threads.c_str();
+  const std::string ffmpeg_log = I->run_dir() + "/ffmpeg.log";
+  rotate_log_file(ffmpeg_log);
   pid_t pid = fork();
   if (pid < 0) {
     close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
@@ -1199,7 +1204,7 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     dup2(in_pipe[0], STDIN_FILENO);
     dup2(out_pipe[1], STDOUT_FILENO);
     close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
-    int lf = open((I->run_dir() + "/ffmpeg.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int lf = open(ffmpeg_log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (lf >= 0) { dup2(lf, STDERR_FILENO); close(lf); }
     // Do not pass "-fflags nobuffer" here: with the raw h264 demuxer on
     // ffmpeg 7.x it drops the stream before the first decoded frame.

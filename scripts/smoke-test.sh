@@ -23,6 +23,22 @@ fi
   fail "decoder limit slot release output"
 pass "test-decoder-limit --dry-run"
 
+if ! rotate_output="$(bash "$ROOT/scripts/test-log-rotate.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$rotate_output" >&2
+  fail "log rotation dry-run"
+fi
+[[ "$rotate_output" == *"PASS: over-limit log rotated and newest lines survived"* ]] ||
+  fail "log rotation dry-run output"
+pass "test-log-rotate --dry-run"
+
+if ! collect_output="$(bash "$ROOT/scripts/test-collect-logs.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$collect_output" >&2
+  fail "collect logs dry-run"
+fi
+[[ "$collect_output" == *"PASS: collect-logs dry-run archived temporary home and diagnostics"* ]] ||
+  fail "collect logs dry-run output"
+pass "test-collect-logs --dry-run"
+
 if ! dry_output="$(bash "$ROOT/scripts/install.sh" --dry-run 2>&1)"; then
   fail "install dry-run"
 fi
