@@ -13,6 +13,12 @@ fi
 [[ "$dry_output" == *"Dry run; no files will be changed."* ]] || fail "install dry-run output"
 pass "install --dry-run"
 
+if ! verify_output="$(bash "$ROOT/scripts/verify-beta.sh" --dry-run 2>&1)"; then
+  fail "verify-beta dry-run"
+fi
+[[ "$verify_output" == *"own window:"* ]] || fail "verify-beta dry-run output"
+pass "verify-beta --dry-run"
+
 if usage_output="$(bash "$ROOT/scripts/add-app.sh" 2>&1)"; then
   fail "add-app without arguments should fail"
 fi
