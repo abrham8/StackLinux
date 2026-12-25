@@ -109,6 +109,25 @@ done
 pass "free port $PORT"
 
 TMP_HOME="$(mktemp -d)"
+SHORTCUT_HOME="$TMP_HOME/shortcut-home"
+mkdir -p "$SHORTCUT_HOME"
+if ! HOME="$SHORTCUT_HOME" bash "$ROOT/scripts/make-shortcut.sh" smoke-test com.example.game "Test Game" \
+  >"$TMP_HOME/shortcut-create.log" 2>&1; then
+  cat "$TMP_HOME/shortcut-create.log" >&2
+  fail "create desktop shortcut"
+fi
+SHORTCUT="$SHORTCUT_HOME/.local/share/applications/stacklinux-smoke-test-com.example.game.desktop"
+[[ -f "$SHORTCUT" ]] || fail "desktop shortcut file exists"
+grep -Fxq 'Type=Application' "$SHORTCUT" || fail "desktop shortcut Type"
+grep -Fxq 'Name=Test Game' "$SHORTCUT" || fail "desktop shortcut Name"
+grep -Fxq 'Exec=bash scripts/own-window.sh smoke-test com.example.game' "$SHORTCUT" ||
+  fail "desktop shortcut Exec"
+HOME="$SHORTCUT_HOME" bash "$ROOT/scripts/make-shortcut.sh" --list |
+  grep -Fxq "$SHORTCUT" || fail "desktop shortcut list"
+HOME="$SHORTCUT_HOME" bash "$ROOT/scripts/make-shortcut.sh" --remove smoke-test com.example.game \
+  >/dev/null || fail "remove desktop shortcut"
+[[ ! -e "$SHORTCUT" ]] || fail "desktop shortcut removed"
+pass "desktop shortcut create, list and remove without daemon"
 g++ -std=c++17 -O2 -o "$TMP_HOME/own_window_geometry_test" \
   "$ROOT/viewer/own_window_geometry_test.cpp" || fail "build own-window geometry test"
 "$TMP_HOME/own_window_geometry_test" || fail "own-window geometry test"
@@ -144,7 +163,9 @@ class API(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/status":
-            self.reply({"ok": True})
+            self.reply({"ok": True, "instances": [
+                {"id": "smoke-test", "boot_completed": True}
+            ]})
         elif self.path == "/api/instances/smoke-test":
             self.reply({"ok": True, "instance": {"state": "online"}})
         else:
@@ -156,6 +177,8 @@ class API(BaseHTTPRequestHandler):
             self.reply({"ok": True})
         elif self.path == "/api/instances/smoke-test/launch" and body.get("package") == "com.example.fake":
             self.reply({"ok": True})
+        elif self.path == "/api/instances/smoke-test/own-window" and body.get("package") == "com.example.fake":
+            self.reply({"ok": True, "message": "opened"})
         else:
             self.reply({"error": "unexpected request"}, 400)
 
@@ -175,6 +198,13 @@ for _ in $(seq 1 20); do
   sleep 0.1
 done
 [ "$mock_ready" = 1 ] || fail "mock API ready"
+if ! own_window_output="$(bash "$ROOT/scripts/own-window.sh" --port "$PORT" --wait 1 \
+  smoke-test com.example.fake 2>&1)"; then
+  printf '%s\n' "$own_window_output" >&2
+  fail "own-window helper API request"
+fi
+[[ "$own_window_output" == *'"ok": true'* ]] || fail "own-window helper output"
+pass "own-window helper waits for boot and calls the API"
 if ! SL_PORT="$PORT" bash "$ROOT/scripts/add-app.sh" --instance smoke-test "$VALID_APK" \
   >"$TMP_HOME/add-app-valid.log" 2>&1; then
   cat "$TMP_HOME/add-app-valid.log" >&2
