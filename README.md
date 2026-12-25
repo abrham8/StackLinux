@@ -19,6 +19,17 @@ rebuild work inside it.
 
 SHA-256: `8b464a52919bd98d711c1f9b3dc22e40addf0022691b837df4d668e16152f6fd`
 
+Check that this download section matches the real release and the file:
+
+```sh
+bash scripts/check-release.sh             # newest beta release, downloads the asset
+bash scripts/check-release.sh v0.1.7-beta  # one tag
+bash scripts/check-release.sh --dry-run   # README checks only, no network
+```
+
+It compares the tag, the asset name, the size and the SHA-256 with GitHub,
+and fails when the README is out of date. CI runs it on every push to `main`.
+
 ## Quick start
 
 Install StackLinux and start the demo:
@@ -363,6 +374,7 @@ docker run -d --name redroid --privileged \
 - `scripts/own-window.sh` — open an installed app in its own window.
 - `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096; frame rate is measured after a warm-up, `--bench <seconds>` default 10).
 - `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
+- `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256); `--dry-run` and `--asset <file>` supported.
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
 - `scripts/start-xvfb.sh` — starts a virtual X display when there is no desktop.
