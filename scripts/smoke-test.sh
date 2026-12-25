@@ -6,6 +6,12 @@ cd "$ROOT"
 
 pass() { printf 'PASS: %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+skip() { printf 'SKIP: %s\n' "$*"; }
+
+# A few tests compile small programs from the source tree. A package without
+# the sources skips them instead of failing.
+HAVE_SRC=0
+[ -f "$ROOT/daemon/test/renderer_test.cpp" ] && HAVE_SRC=1
 
 if ! recovery_output="$(bash "$ROOT/scripts/test-stream-recover.sh" --dry-run 2>&1)"; then
   fail "stream recovery dry-run"
@@ -13,23 +19,31 @@ fi
 [[ "$recovery_output" == *"Dry run; no processes will be changed."* ]] || fail "stream recovery dry-run output"
 pass "test-stream-recover --dry-run"
 
-if ! decoder_limit_output="$(bash "$ROOT/scripts/test-decoder-limit.sh" --dry-run 2>&1)"; then
-  printf '%s\n' "$decoder_limit_output" >&2
-  fail "decoder limit dry-run"
+if [ "$HAVE_SRC" -eq 1 ]; then
+  if ! decoder_limit_output="$(bash "$ROOT/scripts/test-decoder-limit.sh" --dry-run 2>&1)"; then
+    printf '%s\n' "$decoder_limit_output" >&2
+    fail "decoder limit dry-run"
+  fi
+  [[ "$decoder_limit_output" == *"display limit: decoders 2/2, using screencap"* ]] ||
+    fail "decoder limit dry-run output"
+  [[ "$decoder_limit_output" == *"slot release verified"* ]] ||
+    fail "decoder limit slot release output"
+  pass "test-decoder-limit --dry-run"
+else
+  skip "test-decoder-limit needs daemon/test"
 fi
-[[ "$decoder_limit_output" == *"display limit: decoders 2/2, using screencap"* ]] ||
-  fail "decoder limit dry-run output"
-[[ "$decoder_limit_output" == *"slot release verified"* ]] ||
-  fail "decoder limit slot release output"
-pass "test-decoder-limit --dry-run"
 
-if ! rotate_output="$(bash "$ROOT/scripts/test-log-rotate.sh" --dry-run 2>&1)"; then
-  printf '%s\n' "$rotate_output" >&2
-  fail "log rotation dry-run"
+if [ "$HAVE_SRC" -eq 1 ]; then
+  if ! rotate_output="$(bash "$ROOT/scripts/test-log-rotate.sh" --dry-run 2>&1)"; then
+    printf '%s\n' "$rotate_output" >&2
+    fail "log rotation dry-run"
+  fi
+  [[ "$rotate_output" == *"PASS: over-limit log rotated and newest lines survived"* ]] ||
+    fail "log rotation dry-run output"
+  pass "test-log-rotate --dry-run"
+else
+  skip "test-log-rotate needs daemon/test"
 fi
-[[ "$rotate_output" == *"PASS: over-limit log rotated and newest lines survived"* ]] ||
-  fail "log rotation dry-run output"
-pass "test-log-rotate --dry-run"
 
 if ! collect_output="$(bash "$ROOT/scripts/test-collect-logs.sh" --dry-run 2>&1)"; then
   printf '%s\n' "$collect_output" >&2
@@ -86,14 +100,18 @@ else
   pass "build daemon (already built)"
 fi
 
-if ! g++ -std=c++17 -o "$ROOT/build/renderer-test" "$ROOT/daemon/test/renderer_test.cpp"; then
-  fail "build renderer test"
+if [ "$HAVE_SRC" -eq 1 ]; then
+  if ! g++ -std=c++17 -o "$ROOT/build/renderer-test" "$ROOT/daemon/test/renderer_test.cpp"; then
+    fail "build renderer test"
+  fi
+  if ! "$ROOT/build/renderer-test"; then
+    fail "renderer selection without virtio-vga-gl"
+  fi
+  rm -f "$ROOT/build/renderer-test"
+  pass "renderer selection without virtio-vga-gl"
+else
+  skip "renderer test needs daemon/test"
 fi
-if ! "$ROOT/build/renderer-test"; then
-  fail "renderer selection without virtio-vga-gl"
-fi
-rm -f "$ROOT/build/renderer-test"
-pass "renderer selection without virtio-vga-gl"
 
 if [ ! -x "$ROOT/build/stacklinux-viewer" ]; then
   if ! make -C "$ROOT/viewer" >/dev/null 2>&1; then
@@ -176,10 +194,14 @@ HOME="$SHORTCUT_HOME" bash "$ROOT/scripts/make-shortcut.sh" --remove smoke-test 
   >/dev/null || fail "remove desktop shortcut"
 [[ ! -e "$SHORTCUT" ]] || fail "desktop shortcut removed"
 pass "desktop shortcut create, list and remove without daemon"
-g++ -std=c++17 -O2 -o "$TMP_HOME/own_window_geometry_test" \
-  "$ROOT/viewer/own_window_geometry_test.cpp" || fail "build own-window geometry test"
-"$TMP_HOME/own_window_geometry_test" || fail "own-window geometry test"
-pass "own-window geometry persistence"
+if [ -f "$ROOT/viewer/own_window_geometry_test.cpp" ]; then
+  g++ -std=c++17 -O2 -o "$TMP_HOME/own_window_geometry_test" \
+    "$ROOT/viewer/own_window_geometry_test.cpp" || fail "build own-window geometry test"
+  "$TMP_HOME/own_window_geometry_test" || fail "own-window geometry test"
+  pass "own-window geometry persistence"
+else
+  skip "own-window geometry test needs viewer/ source"
+fi
 FAKE_APK="$TMP_HOME/not-an-apk.apk"
 printf 'not a zip archive\n' > "$FAKE_APK"
 if bash "$ROOT/scripts/add-app.sh" --instance smoke-test --package com.example.fake "$FAKE_APK" \

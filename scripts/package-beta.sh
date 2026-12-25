@@ -82,6 +82,12 @@ chmod 755 "$STAGE/bin/stacklinuxd" 2>/dev/null || true
 cp "$ROOT"/scripts/*.sh "$STAGE/scripts/" 2>/dev/null || true
 cp -r "$ROOT/tools/." "$STAGE/tools/" 2>/dev/null || true
 cp -r "$ROOT/android/." "$STAGE/android/" 2>/dev/null || true
+# The self test compiles small test programs from the source tree, so ship the
+# sources as well. A full source tree also lets the user rebuild the binaries.
+for dir in daemon viewer launcher; do
+  [ -d "$ROOT/$dir" ] && cp -r "$ROOT/$dir" "$STAGE/" 2>/dev/null || true
+done
+rm -rf "$STAGE/daemon/build" "$STAGE/viewer/build" "$STAGE/launcher/build"
 for f in README.md PROJECT_STATUS.md; do
   [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$STAGE/"
 done
@@ -95,6 +101,9 @@ cat > "$STAGE/RUN-ME.md" <<'EOF'
    This downloads the Android image once.
 3. Start the demo: `bash scripts/beta-demo.sh`
 4. Run the self test: `bash scripts/smoke-test.sh`
+   The test needs g++ because it compiles a few small test programs.
+5. Rebuild if you want: `make -C daemon`, `make -C viewer`, `make -C launcher`.
+   The source is in `daemon/`, `viewer/` and `launcher/`.
 
 Needs: bash, python3, curl, g++, libx11-dev, and an X11 display (Xvfb is fine).
 EOF
