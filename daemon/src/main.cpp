@@ -1192,8 +1192,10 @@ static void display_flow(Instance* I) {
       if (!capture_screencap(I)) usleep(100 * 1000);
       const char* decode_env = getenv("SL_DECODE");
       std::string decode_pref = (decode_env && *decode_env) ? decode_env : "auto";
-      if (decode_pref != "software" && decode_pref != "vaapi") decode_pref = "auto";
-      bool try_vaapi = decode_pref != "software" && have_vaapi();
+      // Auto uses the software decoder: it measured faster than VAAPI on the
+      // test laptop. VAAPI is used only when SL_DECODE=vaapi asks for it.
+      if (decode_pref != "software" && decode_pref != "vaapi") decode_pref = "software";
+      bool try_vaapi = decode_pref == "vaapi" && have_vaapi();
       int r = stream_loop(I, why, try_vaapi ? "vaapi" : "software");
       if (r == 0) return;
       if (try_vaapi && I->running && I->display_on) {
