@@ -84,6 +84,21 @@ jobs:
             exit 1
           fi
 
+      # The daemon starts the input channel right after boot and can wait up to
+      # 90 s for a dropped adb link to come back. Give it that time here, so the
+      # report shows the real input mode instead of stopping the daemon mid-wait.
+      - name: Wait for the input channel
+        run: |
+          for i in $(seq 1 30); do
+            BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
+            MODE="$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("instance",{}).get("input_mode",""))' 2>/dev/null || true)"
+            echo "input_mode=${MODE:-unknown} $(date -u +%H:%M:%S)"
+            if [ -n "$MODE" ] && [ "$MODE" != none ]; then break; fi
+            sleep 10
+          done
+          curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance-input.json || true
+          cat logs/instance-input.json || true
+
       - name: Own window check
         env:
           DISPLAY: ":99"
