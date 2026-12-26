@@ -654,13 +654,37 @@ void create_desktop_shortcut() {
                  : "Could not create desktop shortcut";
 }
 
+// The viewer lives next to the launcher in a full tree (build/), but
+// scripts/install.sh also puts a copy in bin/. An AppImage unpacks into a data
+// folder and starts the launcher from there. So try every place it can be.
+std::vector<std::string> viewer_candidates() {
+  std::vector<std::string> out;
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+  if (n > 0) {
+    self[n] = 0;
+    std::string dir(self);
+    auto slash = dir.find_last_of('/');
+    if (slash != std::string::npos) {
+      std::string root = dir.substr(0, slash);
+      out.push_back(root + "/build/stacklinux-viewer");
+      out.push_back(root + "/bin/stacklinux-viewer");
+    }
+  }
+  out.push_back("build/stacklinux-viewer");
+  out.push_back("bin/stacklinux-viewer");
+  return out;
+}
+
 void run_viewer() {
   if (g_selected < 0 || g_selected >= static_cast<int>(g_instances.size())) return;
   const std::string id = g_instances[g_selected].id;
   pid_t child = fork();
   if (child == 0) {
-    execl("build/stacklinux-viewer", "stacklinux-viewer", "--instance", id.c_str(),
-          static_cast<char*>(nullptr));
+    for (const std::string& path : viewer_candidates()) {
+      execl(path.c_str(), "stacklinux-viewer", "--instance", id.c_str(),
+            static_cast<char*>(nullptr));
+    }
     _exit(127);
   }
   if (child < 0) {

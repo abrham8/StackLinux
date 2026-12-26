@@ -3,6 +3,15 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## Unreleased
+
+- Fixed: the launcher looked for the viewer only in `build/`, so "open the
+  game window" did nothing after `install.sh`, which put the viewer in `bin/`.
+  It now finds the viewer in both places, and in the folder of the running app.
+- Fixed: `install.sh` now builds the viewer into `build/` and keeps a copy in
+  `bin/`, so every script finds it.
+- Fixed: the AppImage workflow packed before building, so it always failed.
+
 ## v0.1.8-beta
 
 - The beta package now includes `CHANGELOG.md`, so you can read what changed

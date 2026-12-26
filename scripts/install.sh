@@ -39,7 +39,7 @@ if [ "$DRY_RUN" = 1 ]; then
   for item in daemon viewer launcher; do
     case "$item" in
       daemon) output="$ROOT/build/stacklinuxd" ;;
-      viewer) output="$ROOT/bin/stacklinux-viewer" ;;
+      viewer) output="$ROOT/build/stacklinux-viewer" ;;
       launcher) output="$ROOT/build/stacklinux-launcher" ;;
     esac
     if [ -x "$output" ]; then say "Would keep existing $item: ${output#"$ROOT"/}"
@@ -137,7 +137,7 @@ INITIAL_VIEWER=0
 image_ready && INITIAL_IMAGE=1 || INITIAL_IMAGE=0
 [ -x "$ROOT/build/stacklinuxd" ] && INITIAL_DAEMON=1
 [ -x "$ROOT/build/stacklinux-launcher" ] && INITIAL_LAUNCHER=1
-[ -x "$ROOT/bin/stacklinux-viewer" ] && INITIAL_VIEWER=1
+if [ -x "$ROOT/build/stacklinux-viewer" ] || [ -x "$ROOT/bin/stacklinux-viewer" ]; then INITIAL_VIEWER=1; fi
 
 if [ "$SKIP_IMAGE" = 1 ]; then
   if [ "$QUIET" = 1 ]; then
@@ -157,7 +157,7 @@ if [ "$INITIAL_DAEMON" = 0 ]; then
   if [ "$QUIET" = 1 ]; then make -C daemon >/dev/null; else make -C daemon; fi
 fi
 if [ "$INITIAL_VIEWER" = 0 ]; then
-  mkdir -p "$ROOT/bin"
+  mkdir -p "$ROOT/bin" "$ROOT/build"
   VIEWER_CFLAGS=()
   VIEWER_LDFLAGS=()
   VIEWER_XEXT=()
@@ -172,11 +172,16 @@ if [ "$INITIAL_VIEWER" = 0 ]; then
   fi
   if [ "$QUIET" = 1 ]; then
     g++ -std=c++17 -O2 "${VIEWER_CFLAGS[@]}" viewer/stacklinux-viewer.cpp \
-      "${VIEWER_LDFLAGS[@]}" -lX11 "${VIEWER_XEXT[@]}" -pthread -o bin/stacklinux-viewer >/dev/null
+      "${VIEWER_LDFLAGS[@]}" -lX11 "${VIEWER_XEXT[@]}" -pthread -o build/stacklinux-viewer >/dev/null
   else
     g++ -std=c++17 -O2 "${VIEWER_CFLAGS[@]}" viewer/stacklinux-viewer.cpp \
-      "${VIEWER_LDFLAGS[@]}" -lX11 "${VIEWER_XEXT[@]}" -pthread -o bin/stacklinux-viewer
+      "${VIEWER_LDFLAGS[@]}" -lX11 "${VIEWER_XEXT[@]}" -pthread -o build/stacklinux-viewer
   fi
+fi
+# Keep a copy in bin/ too: older scripts and the daemon look there first.
+if [ -x "$ROOT/build/stacklinux-viewer" ]; then
+  mkdir -p "$ROOT/bin"
+  cp "$ROOT/build/stacklinux-viewer" "$ROOT/bin/stacklinux-viewer"
 fi
 if [ "$INITIAL_LAUNCHER" = 0 ]; then
   if [ "$QUIET" = 1 ]; then make -C launcher >/dev/null; else make -C launcher; fi
@@ -186,7 +191,7 @@ if [ "$QUIET" != 1 ]; then
   printf '\nInstall summary:\n'
   echo "  prepared rootless toolchain and runtime files"
   [ "$INITIAL_DAEMON" = 1 ] && echo "  kept daemon build" || echo "  built daemon"
-  [ "$INITIAL_VIEWER" = 1 ] && echo "  kept viewer build" || echo "  built viewer (bin/stacklinux-viewer)"
+  [ "$INITIAL_VIEWER" = 1 ] && echo "  kept viewer build" || echo "  built viewer (build/stacklinux-viewer)"
   [ "$INITIAL_LAUNCHER" = 1 ] && echo "  kept launcher build" || echo "  built launcher"
   if [ "$SKIP_IMAGE" = 1 ]; then
     echo "  skipped Android image (--skip-image)"

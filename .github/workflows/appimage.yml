@@ -27,7 +27,9 @@ jobs:
         run: bash scripts/install.sh --skip-image
 
       - name: Pack the AppImage
-        run: bash scripts/package-appimage.sh --no-build --keep
+        # No --no-build here: install.sh only builds what it needs to boot, so
+        # the pack step must build daemon, viewer and launcher first.
+        run: bash scripts/package-appimage.sh --keep
 
       - name: Run the self test inside the AppImage
         run: |
