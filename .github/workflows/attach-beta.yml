@@ -2,6 +2,9 @@ name: Attach beta tarball
 
 # Builds the beta tarball on a clean cloud machine and uploads it to an
 # existing release, so a release can be filled without the laptop.
+#
+# Runs on Ubuntu 22.04 on purpose: the prebuilt binaries then need only
+# glibc 2.35, the same baseline as the AppImage, so they start on Debian 12.
 
 on:
   workflow_dispatch:
@@ -15,7 +18,7 @@ permissions:
 
 jobs:
   tarball:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
