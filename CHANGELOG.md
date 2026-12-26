@@ -5,6 +5,18 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: Intel Houdini did not load even when the files were in the image. The
+  guest ramdisk carries a `default.prop` that overrides `build.prop`, and the
+  stock Android 9 ramdisk names its own bridge (`libnb.so`), so
+  `ro.dalvik.vm.native.bridge` stayed on `libnb.so`. `scripts/install-houdini.sh`
+  now takes `--ramdisk` (repeatable) and sets the bridge there too, using the new
+  `scripts/patch-default-prop.py`. `setup.sh` passes the image ramdisk and the
+  initrd. `--verify` checks the ramdisk, and a leftover
+  `ro.enable.native.bridge.exec=0` line in `build.prop` is now replaced and
+  refused by the check.
+- Added: `scripts/test-patch-default-prop.sh` checks the ramdisk patch (replace,
+  add, keep other values, wrong value, bad input) and runs in the smoke test.
+
 - Added: Boot check inputs `cpus` and `mem_mb`, and a `qemu_cpu` figure in each
   wait line, so a slow guest can be told apart from a stuck one.
 
