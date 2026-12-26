@@ -518,6 +518,46 @@ overlay destination applies only when Waydroid overlays are enabled.
 This optional fix and running an actual ARM-only app/game have not been tested
 in StackLinux.
 
+## ARM apps on Android 9 (libhoudini)
+
+The default image is Android 9, and the libndk bundle needs Android 11 or newer.
+The other route is Intel's libhoudini, which has an Android 9 build with both
+arm64 and arm32 support. `scripts/install-houdini.sh` writes it straight into
+the Android system image on the host, so the guest needs no adb, no root and no
+network:
+
+```sh
+bash scripts/install-houdini.sh --dry-run     # show the plan, change nothing
+bash scripts/install-houdini.sh               # arm64 and arm32 halves
+bash scripts/install-houdini.sh --abi arm64   # arm64-v8a only (smaller)
+bash scripts/install-houdini.sh --verify      # check what is in the image
+```
+
+What it does:
+
+- downloads the pinned libhoudini 9.0 payload from
+  [SGNight/Arm-NativeBridge](https://github.com/SGNight/Arm-NativeBridge) into
+  `data/houdini` (about 240 MB, once)
+- writes `libhoudini.so`, the `houdini`/`houdini64` binfmt runners, the
+  `/lib/arm` and `/lib64/arm64` guest libraries and the `binfmt_misc` entries
+  into the image with `debugfs`
+- sets `ro.dalvik.vm.native.bridge=libhoudini.so` and adds `arm64-v8a` to the
+  ABI lists in `build.prop`
+- adds `/system/etc/init/stacklinux-houdini.rc`, which registers the binfmt
+  entries on every boot
+- grows the image when it is too small (about 110 MB more), or stops and says
+  so with `--no-grow`
+
+Set `STACKLINUX_WITH_HOUDINI=1` before `scripts/setup.sh` to do this during the
+first image build. `STACKLINUX_HOUDINI_ABI=arm64` limits it to arm64. The
+`Boot check` workflow has `install_houdini` and `houdini_abi` inputs and prints
+the guest properties when it runs.
+
+Houdini is Intel's proprietary code and is not in this repository: the script
+fetches it from the upstream project at run time. ARM app support is not tested
+end to end yet, so check `/dev/console`, `adb shell getprop
+ro.dalvik.vm.native.bridge` and `logcat | grep -i nativebridge` after a boot.
+
 ### Try another Android image
 
 The default guest is Android-x86 9.0-r2 (API 28). The Android 11 libndk bundle

@@ -21,6 +21,12 @@ on:
       install_libndk:
         description: ARM translation step (empty = skip, verify = check the guest only, install = download and install)
         default: ""
+      install_houdini:
+        description: ARM translation for Android 9 (1 = add Intel Houdini to the image, empty = skip)
+        default: ""
+      houdini_abi:
+        description: Houdini ABI set (empty = both, arm64 = arm64-v8a only, arm32 = armeabi-v7a only)
+        default: ""
       console_wait_minutes:
         description: Minutes to wait for a guest serial console prompt (0 = 30)
         default: "15"
@@ -60,6 +66,8 @@ jobs:
           STACKLINUX_ISO_SHA256: ${{ inputs.iso_sha256 }}
           STACKLINUX_ISO_NAME: ${{ inputs.iso_name }}
           STACKLINUX_ISO_SIZE: ${{ inputs.iso_size }}
+          STACKLINUX_WITH_HOUDINI: ${{ inputs.install_houdini }}
+          STACKLINUX_HOUDINI_ABI: ${{ inputs.houdini_abi }}
         run: bash scripts/install.sh
 
       - name: Start the virtual display
@@ -198,6 +206,33 @@ jobs:
             echo "--- install ---"
             bash scripts/install-libndk.sh --serial "$SERIAL" 2>&1 | tee logs/libndk-install.log || true
           fi
+
+      - name: Houdini check (optional)
+        if: inputs.install_houdini == '1'
+        timeout-minutes: 15
+        run: |
+          set -u
+          export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
+          PORT="$(python3 -c 'import json; print(json.load(open("logs/instance-input.json"))["instance"]["adb_port"])' 2>/dev/null || echo 15557)"
+          SERIAL="127.0.0.1:$PORT"
+          adb connect "$SERIAL" >/dev/null 2>&1 || true
+          adb -s "$SERIAL" wait-for-device || true
+          {
+            echo "# Houdini check"
+            for p in ro.dalvik.vm.native.bridge ro.product.cpu.abilist ro.product.cpu.abilist64 \
+                     ro.dalvik.vm.isa.arm ro.dalvik.vm.isa.arm64; do
+              printf '%s=%s\n' "$p" "$(adb -s "$SERIAL" shell getprop $p | tr -d '\r')"
+            done
+            echo "--- files"
+            adb -s "$SERIAL" shell ls -l /system/lib64/libhoudini.so /system/lib/libhoudini.so \
+              /system/bin/houdini64 /system/bin/houdini /system/lib64/arm64/libc.so 2>&1 || true
+            echo "--- binfmt"
+            adb -s "$SERIAL" shell ls /proc/sys/fs/binfmt_misc 2>&1 || true
+            echo "--- native bridge log"
+            adb -s "$SERIAL" shell logcat -d -b main,system 2>/dev/null | grep -iE 'nativebridge|houdini' | tail -20 || true
+            echo "--- abi list from pm"
+            adb -s "$SERIAL" shell pm list features 2>/dev/null | head -3 || true
+          } | tee logs/houdini.txt
 
       - name: Own window check
         env:

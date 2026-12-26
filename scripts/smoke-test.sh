@@ -79,6 +79,12 @@ fi
 [[ "$package_output" == *"PASS: plan is complete"* ]] || fail "package beta dry-run output"
 pass "test-package-beta --dry-run"
 
+if ! houdini_output="$(bash "$ROOT/scripts/test-install-houdini.sh" --dry-run 2>&1)"; then
+  fail "houdini install dry-run"
+fi
+[[ "$houdini_output" == *"dry run: nothing was changed"* ]] || fail "houdini install dry-run output"
+pass "test-install-houdini --dry-run"
+
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
   fail "release and README dry-run"
 fi

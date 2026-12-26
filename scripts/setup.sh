@@ -250,7 +250,23 @@ SLNET_RC
       echo "WARNING: could not add the guest network bootstrap; the guest network will need the console helper."
     fi
     rm -f data/iso-build/stacklinux-net.sh data/iso-build/stacklinux-net.rc
-    truncate -s 3200M data/system/sysdisk.img
+    # ARM translation (Intel Houdini). Off by default because it adds about 110
+    # MB to the image; turn it on with STACKLINUX_WITH_HOUDINI=1 so arm64 apps
+    # (for example Roblox mobile) can install and run.
+    if [ "${STACKLINUX_WITH_HOUDINI:-0}" = 1 ]; then
+      echo "Installing Intel Houdini (ARM translation) into the system image"
+      if bash scripts/install-houdini.sh --image data/iso-build/system.img \
+           --abi "${STACKLINUX_HOUDINI_ABI:-both}"; then
+        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img --verify | tail -1)"
+      else
+        echo "WARNING: Houdini install failed; ARM apps will not run in this image."
+      fi
+    fi
+    # The system disk must hold the system image and the ramdisk, with room for
+    # the guest to write. The image can be bigger after the Houdini install.
+    SYSMB=$(( $(stat -c %s data/iso-build/system.img) / 1024 / 1024 + 800 ))
+    [ "$SYSMB" -lt 3200 ] && SYSMB=3200
+    truncate -s "${SYSMB}M" data/system/sysdisk.img
     mkfs.ext4 -q -F -L stacklinux-sys data/system/sysdisk.img
     if [ -s data/iso-build/ramdisk.img ]; then
       debugfs -w -R "write data/iso-build/ramdisk.img ramdisk.img" data/system/sysdisk.img >/dev/null 2>&1
