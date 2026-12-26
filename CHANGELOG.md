@@ -5,6 +5,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: the Boot check workflow takes an optional ARM translation step
+  (`install_libndk`: empty, `verify` or `install`). It reads the guest API
+  level, runs `scripts/install-libndk.sh --verify`, and installs libndk when
+  asked. This checks the ARM layer on the Android 11 image.
 - Fixed: the boot no longer fails when the guest prints no serial console prompt.
   Bliss OS 14 on a cloud runner (no KVM) reached the Android-x86 boot screen and
   then stayed quiet for 15 minutes. The console wait is now 30 minutes (Android 9
