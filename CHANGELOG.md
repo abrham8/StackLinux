@@ -5,6 +5,7 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: Boot check inputs `apk_url` and `apk_package`, and an "Install and launch an app (optional)" step. It downloads an APK (or an XAPK/APKS zip and installs its splits together), reads the package name from the APK when it is not given, launches the app, and saves the install output, the process id, the logcat and a screenshot. That is how a real ARM game is tested on the Android 9 + Houdini image.
 - Fixed: Intel Houdini did not load even when the files were in the image. The
   guest ramdisk carries a `default.prop` that overrides `build.prop`, and the
   stock Android 9 ramdisk names its own bridge (`libnb.so`), so
