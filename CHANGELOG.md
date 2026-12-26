@@ -5,6 +5,9 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: the Boot check saves a picture of the guest screen every two minutes
+  (`scripts/qmp-screendump.py`, QEMU control socket). A guest that prints
+  nothing on the serial console now leaves a visible boot stage in `logs/`.
 - Fixed: images that never print a serial console prompt (Bliss OS 14) can now
   use adb. The image setup adds `service.adb.tcp.port=5555` to the guest
   `build.prop`, so the guest starts adb over TCP by itself.

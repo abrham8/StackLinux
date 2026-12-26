@@ -109,12 +109,25 @@ jobs:
 
           DEADLINE=$(( $(date +%s) + ${BOOT_MINUTES:-75} * 60 ))
           STATE=starting
+          TICKS=0
           while [ "$(date +%s)" -lt "$DEADLINE" ]; do
             BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
             STATE="$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("instance",{}).get("state",""))' 2>/dev/null || true)"
             echo "state=${STATE:-unknown} $(date -u +%H:%M:%S)"
             if [ "$STATE" = online ]; then break; fi
             if [ "$STATE" = error ]; then echo "$BODY"; break; fi
+            # A guest that prints nothing on the serial console still draws its
+            # screen. Save a picture every two minutes to see how far it got.
+            if [ $((TICKS % 12)) -eq 0 ] && [ -S data/instances/beta/qmp.sock ]; then
+              N=$((TICKS / 12 + 1))
+              if python3 scripts/qmp-screendump.py --home data --instance beta \
+                   "logs/guest-screen-${N}.ppm" >/dev/null 2>&1; then
+                convert "logs/guest-screen-${N}.ppm" "logs/guest-screen-${N}.png" 2>/dev/null || true
+                rm -f "logs/guest-screen-${N}.ppm"
+                echo "guest screen saved: logs/guest-screen-${N}.png"
+              fi
+            fi
+            TICKS=$((TICKS + 1))
             sleep 10
           done
 
