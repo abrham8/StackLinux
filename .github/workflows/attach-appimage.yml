@@ -27,7 +27,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh run download "${{ inputs.run_id }}" -n stacklinux-appimage -D dl
+          gh run download "${{ inputs.run_id }}" -R abrham8/StackLinux -n stacklinux-appimage -D dl
           ls -l dl
           find dl -name '*.AppImage' -exec chmod 755 {} \;
 
@@ -38,6 +38,6 @@ jobs:
           set -euo pipefail
           for f in $(find dl -name '*.AppImage'); do
             echo "uploading $f"
-            gh release upload "${{ inputs.tag }}" "$f" --clobber
+            gh release upload "${{ inputs.tag }}" "$f" -R abrham8/StackLinux --clobber
           done
-          gh release view "${{ inputs.tag }}" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+          gh release view "${{ inputs.tag }}" -R abrham8/StackLinux --json assets --jq '.assets[] | "\(.name) \(.size)"'
