@@ -115,6 +115,7 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
   # Bliss OS 14.x, Android 11, which libndk needs) to try a different guest.
   ISO_URL="${STACKLINUX_ISO_URL:-https://downloads.sourceforge.net/project/android-x86/Release%209.0/android-x86_64-9.0-r2.iso}"
   ISO_SHA256="${STACKLINUX_ISO_SHA256:-f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e}"
+  # Size 0 means unknown: the download then checks the SHA-256 only.
   ISO_SIZE="${STACKLINUX_ISO_SIZE:-965738496}"
   ISO="data/downloads/${STACKLINUX_ISO_NAME:-android-x86_64-9.0-r2.iso}"
   say "3/5 Android image: $(basename "$ISO")"

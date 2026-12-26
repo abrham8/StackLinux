@@ -15,6 +15,9 @@ on:
       iso_name:
         description: File name to save the image as
         default: ""
+      iso_size:
+        description: Image size in bytes (0 = unknown, checksum only)
+        default: ""
 
 jobs:
   boot:
@@ -38,6 +41,7 @@ jobs:
           STACKLINUX_ISO_URL: ${{ inputs.iso_url }}
           STACKLINUX_ISO_SHA256: ${{ inputs.iso_sha256 }}
           STACKLINUX_ISO_NAME: ${{ inputs.iso_name }}
+          STACKLINUX_ISO_SIZE: ${{ inputs.iso_size }}
         run: bash scripts/install.sh
 
       - name: Start the virtual display

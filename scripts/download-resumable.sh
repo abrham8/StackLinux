@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ "$#" -ne 4 ]; then
-  echo "usage: $0 URL DEST EXPECTED_SIZE SHA256" >&2
+  echo "usage: $0 URL DEST EXPECTED_SIZE SHA256   (EXPECTED_SIZE 0 = size unknown, checksum only)" >&2
   exit 2
 fi
 
@@ -17,9 +17,13 @@ if curl --help all 2>&1 | grep -q -- '--retry-all-errors'; then
   curl_args+=(--retry-all-errors)
 fi
 
+size_ok() {
+  [ "$expected_size" -eq 0 ] || [ "$(stat -c '%s' "$dest")" -eq "$expected_size" ]
+}
+
 matches_expected() {
   [ -f "$dest" ] &&
-    [ "$(stat -c '%s' "$dest")" -eq "$expected_size" ] &&
+    size_ok &&
     printf '%s  %s\n' "$expected_sha256" "$dest" | sha256sum -c - >/dev/null 2>&1
 }
 
@@ -28,13 +32,13 @@ if matches_expected; then
   exit 0
 fi
 
-if [ -f "$dest" ] && [ "$(stat -c '%s' "$dest")" -eq "$expected_size" ]; then
+if [ -f "$dest" ] && [ "$expected_size" -ne 0 ] && [ "$(stat -c '%s' "$dest")" -eq "$expected_size" ]; then
   echo "Checksum mismatch; restarting $dest from zero." >&2
   rm -f "$dest"
 fi
 
 for attempt in 1 2; do
-  if [ "$attempt" -eq 1 ] && [ -f "$dest" ] &&
+  if [ "$attempt" -eq 1 ] && [ -f "$dest" ] && [ "$expected_size" -ne 0 ] &&
     [ "$(stat -c '%s' "$dest")" -lt "$expected_size" ]; then
     curl "${curl_args[@]}" -C - -o "$dest" "$url"
   else

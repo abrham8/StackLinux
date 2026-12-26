@@ -520,7 +520,8 @@ export STACKLINUX_ISO_NAME="Bliss-v14.10.3-x86_64-OFFICIAL-opengapps-20241012.is
 bash scripts/setup.sh
 ```
 
-`STACKLINUX_ISO_SIZE` is optional. `ramdisk.img` is optional in the image: the
+`STACKLINUX_ISO_SIZE` is optional. Set it to `0` when you do not know the
+file size: the download then checks the SHA-256 only. `ramdisk.img` is optional in the image: the
 setup skips it when the image has none. The `Boot check` workflow takes the
 same three values as inputs, so a cloud run can test a new image without a
 local download. Bliss OS is not tested in StackLinux yet.
