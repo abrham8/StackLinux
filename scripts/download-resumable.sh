@@ -51,10 +51,18 @@ for attempt in 1 2; do
   fi
 
   if [ "$attempt" -eq 1 ]; then
+    got_size="$(stat -c '%s' "$dest" 2>/dev/null || echo 0)"
+    got_sha="$(sha256sum "$dest" 2>/dev/null | awk '{print $1}')"
+    echo "Got size $got_size (expected $expected_size), sha256 $got_sha" >&2
+    echo "Expected sha256 $expected_sha256" >&2
     echo "Downloaded file failed size or checksum verification; retrying from zero." >&2
     rm -f "$dest"
   fi
 done
 
+got_size="$(stat -c '%s' "$dest" 2>/dev/null || echo 0)"
+got_sha="$(sha256sum "$dest" 2>/dev/null | awk '{print $1}')"
+echo "Got size $got_size (expected $expected_size), sha256 $got_sha" >&2
+echo "Expected sha256 $expected_sha256" >&2
 echo "Download failed size or checksum verification after retry: $dest" >&2
 exit 1
