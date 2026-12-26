@@ -63,6 +63,11 @@ jobs:
           set -u
           export SL_HOME="$PWD/data"
           mkdir -p logs "$SL_HOME"
+          # Give the daemon the same boot budget as this job, so it does not
+          # give up at its own default while the job is still waiting.
+          BOOT_MS=$(( ${BOOT_MINUTES:-75} * 60000 ))
+          export SL_BOOT_TIMEOUT_MS="$BOOT_MS"
+          export SL_ADB_WAIT_MS="$BOOT_MS"
           # bin/stacklinuxd is a shell wrapper. The git copy may have lost its
           # executable bit, so start it through bash.
           (STACKLINUXD_BIN="$PWD/build/stacklinuxd" nohup bash bin/stacklinuxd --port 19400 --home "$SL_HOME" >> logs/daemon.out 2>&1 &)

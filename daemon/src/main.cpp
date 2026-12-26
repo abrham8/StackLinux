@@ -552,8 +552,10 @@ static void waydroid_flow(Instance* I) {
 }
 
 static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run,
-                        const std::function<void(size_t)>& progress = nullptr, std::string* tail = nullptr) {
+                        const std::function<void(size_t)>& progress = nullptr, std::string* tail = nullptr,
+                        const std::string& log_path = "") {
   std::string acc;
+  FILE* logf = log_path.empty() ? nullptr : fopen(log_path.c_str(), "ab");
   int64_t end = now_ms() + timeout_ms;
   int64_t next_note = now_ms() + 60000;
   char buf[65536];
@@ -569,8 +571,10 @@ static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_m
     ssize_t k = recv(sc.fd, buf, sizeof(buf), 0);
     if (k <= 0) break;
     acc.append(buf, (size_t)k);
+    if (logf) { fwrite(buf, 1, (size_t)k, logf); fflush(logf); }
     if (acc.size() > (4u << 20)) acc = acc.substr(acc.size() - (1u << 20));
   }
+  if (logf) fclose(logf);
   if (tail) *tail = acc.size() > 2000 ? acc.substr(acc.size() - 2000) : acc;
   return acc.find(pat) != std::string::npos;
 }
@@ -655,7 +659,8 @@ static void boot_flow(Instance* I) {
   std::string kernel = g_home + "/system/kernel", initrd = g_home + "/system/initrd.img",
               sysdisk = g_home + "/system/sysdisk.img";
   std::string append = "root=/dev/ram0 androidboot.hardware=android_x86_64 SRC= DATA=vda SETUPWIZARD=0 "
-                       "console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm androidboot.selinux=permissive "
+                       "console=ttyS0 androidboot.console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm "
+                       "androidboot.selinux=permissive "
                        "vga=788 " + std::to_string(I->width) + "x" + std::to_string(I->height);
   std::vector<std::string> argv{qemu_bin(), "-name", "stacklinux-" + I->id, "-L", g_sys + "/usr/share/qemu"};
   const std::string qemu_log = rd + "/qemu.log";
@@ -787,9 +792,12 @@ static void boot_flow(Instance* I) {
   std::string serial_tail;
   if (remaining_boot_ms() > 0 && sc.open_conn((int)std::min<int64_t>(10000, remaining_boot_ms()))) {
     // A newer guest (Android 11 on TCG) can take far longer than ten minutes to
-    // reach the console prompt, so wait as long as the boot deadline allows.
-    // Log the bytes seen each minute so a stuck boot is easy to read.
-    int64_t shell_wait_ms = std::min<int64_t>(remaining_boot_ms(), 3600000);
+    // reach the console prompt. Cap the wait at 15 minutes so a guest that never
+    // prints a console shell does not eat the whole boot window; the wait is
+    // logged to serial.log so the actual guest output can be read afterwards.
+    const std::string serial_log = rd + "/serial.log";
+    rotate_log_file(serial_log);
+    int64_t shell_wait_ms = std::min<int64_t>(remaining_boot_ms(), 900000);
     logmsg("[" + I->id + "] waiting for the guest console prompt (up to " +
            std::to_string(shell_wait_ms / 60000) + " min)");
     shell_ok = serial_wait(sc, "console:/ #", (int)shell_wait_ms, I->running,
@@ -797,12 +805,16 @@ static void boot_flow(Instance* I) {
                              logmsg("[" + I->id + "] serial: " + std::to_string(seen) +
                                     " bytes, no console prompt yet");
                            },
-                           &serial_tail);
+                           &serial_tail, serial_log);
     // Some images drop to a user shell prompt instead of a root one.
     if (!shell_ok && serial_tail.find("console:/ $") != std::string::npos) {
       logmsg("[" + I->id + "] guest console is a user shell (console:/ $); continuing");
       shell_ok = true;
     }
+    if (!shell_ok)
+      logmsg("[" + I->id + "] no console prompt in " + std::to_string(shell_wait_ms / 60000) +
+             " min; continuing to the adb wait (last output: " +
+             std::to_string(serial_tail.size()) + " bytes in " + serial_log + ")");
   }
   if (!I->running) return;
   auto qemu_alive = [&]() { return proc_alive(I->qemu_pid); };

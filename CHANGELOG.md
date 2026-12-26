@@ -11,6 +11,13 @@ Every release here is a beta. Download the newest beta tarball from the
   logs the bytes it has seen each minute, and records the last console output
   when it gives up, so a stuck boot is easy to read. A user shell prompt
   (`console:/ $`) is accepted too.
+- Fixed: the console wait is now capped at 15 minutes, so a guest that never
+  prints a console prompt no longer uses up the whole boot limit. The guest
+  serial output goes to `data/instances/<id>/serial.log` (kept in the boot
+  check logs). The kernel line also asks the guest to use the serial port as
+  its Android console (`androidboot.console=ttyS0`), which Bliss OS needs.
+- Fixed: the Boot check workflow now passes its `boot_minutes` value to the
+  daemon, so the daemon and the job wait for the same time.
 
 ## v0.1.10-beta
 
