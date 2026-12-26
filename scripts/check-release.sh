@@ -71,6 +71,19 @@ fi
 readme_tag="$(grep -o 'releases/tag/[A-Za-z0-9._-]*' "$README" | head -n 1 | sed 's#.*/##')"
 readme_asset="$(grep -o 'stacklinux-beta-[0-9]*\.tar\.gz' "$README" | head -n 1)"
 readme_sha="$(grep -o 'SHA-256: `[0-9a-fA-F]\{64\}`' "$README" | head -n 1 | sed 's/.*`\(.*\)`/\1/')"
+# A release can carry more than one file (the AppImage and the tarball), so the
+# README lists more than one SHA-256. Accept the one that belongs to the asset.
+readme_shas="$(grep -o 'SHA-256: `[0-9a-fA-F]\{64\}`' "$README" | sed 's/.*`\(.*\)`/\1/')"
+
+readme_has_sha() {
+  local want="${1,,}"
+  [ -n "$want" ] || return 1
+  local line
+  while IFS= read -r line; do
+    [ "${line,,}" = "$want" ] && return 0
+  done <<< "$readme_shas"
+  return 1
+}
 readme_version="$(grep -o 'StackLinux beta [0-9][0-9A-Za-z._-]*' "$README" | head -n 1 | awk '{print $3}')"
 
 if [ -n "$readme_tag" ]; then
@@ -204,7 +217,7 @@ if [ -n "$readme_asset" ] && [ "$readme_asset" = "$rel_name" ]; then
 else
   fail "README asset $readme_asset does not match release asset $rel_name"
 fi
-if [ -n "$readme_sha" ] && [ "${readme_sha,,}" = "${rel_digest,,}" ]; then
+if readme_has_sha "$rel_digest"; then
   pass "README SHA-256 matches the release digest"
 elif [ -z "$rel_digest" ]; then
   fail "release has no SHA-256 digest to compare with"
@@ -242,7 +255,7 @@ if [ -n "${got_file:-}" ]; then
   else
     fail "downloaded asset SHA-256 $got_sha does not match release digest $rel_digest"
   fi
-  if [ -n "$readme_sha" ] && [ "$got_sha" = "${readme_sha,,}" ]; then
+  if readme_has_sha "$got_sha"; then
     pass "downloaded asset SHA-256 matches README"
   else
     fail "downloaded asset SHA-256 $got_sha does not match README SHA-256"

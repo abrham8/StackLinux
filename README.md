@@ -9,21 +9,36 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.8**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.8-beta>
+The current beta is **StackLinux beta 0.1.9**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.9-beta>
 
-Download `stacklinux-beta-20261226.tar.gz` from that release, unpack it and
-follow `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during
-the first setup. The package also carries the source, so the self test and a
-rebuild work inside it.
+There are two files. Pick one.
 
-SHA-256: `c6a26811d14ddb53c1f966bccd148d33acbe039e78ff3363d621d03e8c2be3d5`
+**AppImage.** One file that holds StackLinux, QEMU and Xvfb:
+
+```sh
+chmod +x StackLinux-v0.1.9-beta-x86_64.AppImage
+./StackLinux-v0.1.9-beta-x86_64.AppImage
+```
+
+The first run unpacks it into `~/.local/share/stacklinux/appimage/`. It needs
+FUSE to mount itself; without FUSE add `--appimage-extract-and-run`. The Android
+image is still a separate download. It runs on Debian 12 and newer (glibc 2.35+).
+
+SHA-256: `ac8346bb7a95e06cbb571b0f0d74e3c01aaf5675527fb2281785578be75c07f8`
+
+**Tarball.** Download `stacklinux-beta-20261226.tar.gz`, unpack it and follow
+`RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
+setup. The package also carries the source, so the self test and a rebuild work
+inside it.
+
+SHA-256: `fda6d938feee10d5e275a3cbc8375a211832a25a99e03528d0c3a43a7d54a0e8`
 
 Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.8-beta  # one tag
+bash scripts/check-release.sh v0.1.9-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
