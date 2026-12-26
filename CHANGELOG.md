@@ -9,6 +9,9 @@ Every release here is a beta. Download the newest beta tarball from the
   release: tag, file name, size and SHA-256. The build workflow runs it on
   every push to main.
 - CI now packs the beta and runs its self test from the unpacked tarball.
+- The beta package now includes `CHANGELOG.md`, and `RUN-ME.md` points to it.
+- `scripts/check-release.sh` also checks that `CHANGELOG.md` has a section for
+  the release the README points at.
 
 ## v0.1.7-beta
 

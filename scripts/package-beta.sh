@@ -88,7 +88,7 @@ for dir in daemon viewer launcher; do
   [ -d "$ROOT/$dir" ] && cp -r "$ROOT/$dir" "$STAGE/" 2>/dev/null || true
 done
 rm -rf "$STAGE/daemon/build" "$STAGE/viewer/build" "$STAGE/launcher/build"
-for f in README.md PROJECT_STATUS.md; do
+for f in README.md PROJECT_STATUS.md CHANGELOG.md; do
   [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$STAGE/"
 done
 
@@ -104,6 +104,7 @@ cat > "$STAGE/RUN-ME.md" <<'EOF'
    The test needs g++ because it compiles a few small test programs.
 5. Rebuild if you want: `make -C daemon`, `make -C viewer`, `make -C launcher`.
    The source is in `daemon/`, `viewer/` and `launcher/`.
+6. See what changed in each beta: read `CHANGELOG.md`.
 
 Needs: bash, python3, curl, g++, libx11-dev, and an X11 display (Xvfb is fine).
 EOF
