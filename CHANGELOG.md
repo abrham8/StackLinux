@@ -23,6 +23,11 @@ deprecated.
   fails with exit code 3 on Android 9 (API 29), because the Android 11 libndk
   bundle needs API 30 or newer and ARM apps such as Roblox will not run there.
   The installer prints the same warning before it changes a guest.
+- New: `setup.sh` takes another Android image through `STACKLINUX_ISO_URL`,
+  `STACKLINUX_ISO_SHA256`, `STACKLINUX_ISO_SIZE` and `STACKLINUX_ISO_NAME`, so
+  an Android 11 image (API 30+) can be tested without editing the script. An
+  image without `ramdisk.img` (Bliss OS has none) now installs instead of
+  failing. The `Boot check` workflow takes the same values as inputs.
 
 ## v0.1.9-beta
 
