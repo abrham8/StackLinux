@@ -5,6 +5,9 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: Boot check inputs `cpus` and `mem_mb`, and a `qemu_cpu` figure in each
+  wait line, so a slow guest can be told apart from a stuck one.
+
 - Added: the Boot check saves a picture of the guest screen every two minutes
   (`scripts/qmp-screendump.py`, QEMU control socket). A guest that prints
   nothing on the serial console now leaves a visible boot stage in `logs/`.
