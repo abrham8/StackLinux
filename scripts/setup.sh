@@ -111,11 +111,16 @@ fi
 
 # ---------------------------------------------------------------- 3. Android-x86 image
 if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/initrd.img ] || [ ! -f data/system/sysdisk.img ]; }; then
-  say "3/5 Android-x86 9.0-r2 image"
-  ISO=data/downloads/android-x86_64-9.0-r2.iso
-  bash scripts/download-resumable.sh \
-    "https://downloads.sourceforge.net/project/android-x86/Release%209.0/android-x86_64-9.0-r2.iso" \
-    "$ISO" 965738496 f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e
+  # Default is Android-x86 9.0-r2. Point these at another image (for example
+  # Bliss OS 14.x, Android 11, which libndk needs) to try a different guest.
+  ISO_URL="${STACKLINUX_ISO_URL:-https://downloads.sourceforge.net/project/android-x86/Release%209.0/android-x86_64-9.0-r2.iso}"
+  ISO_SHA256="${STACKLINUX_ISO_SHA256:-f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e}"
+  ISO_SIZE="${STACKLINUX_ISO_SIZE:-965738496}"
+  ISO="data/downloads/${STACKLINUX_ISO_NAME:-android-x86_64-9.0-r2.iso}"
+  say "3/5 Android image: $(basename "$ISO")"
+  echo "URL: $ISO_URL"
+  echo "SHA-256: $ISO_SHA256"
+  bash scripts/download-resumable.sh "$ISO_URL" "$ISO" "$ISO_SIZE" "$ISO_SHA256"
   # Some distros ship /usr/bin/7z as a small script that calls a fixed host
   # path, so an installed tool is not always a working one. Try each one.
   sevenz_works() { [ -n "${1:-}" ] && [ -x "$1" ] && "$1" i >/dev/null 2>&1; }
@@ -126,14 +131,21 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
   done
   [ -n "$SEVENZ" ] || { echo "7z not found (or not working); install p7zip-full or use --skip-image with a prepared data/system" >&2; exit 1; }
   mkdir -p data/iso-build
-  (cd data/iso-build && "$SEVENZ" x -y -o. "$ROOT/$ISO" kernel initrd.img ramdisk.img system.sfs >/dev/null) || {
+  # kernel, initrd.img and system.sfs are needed. ramdisk.img is not in every
+  # image (Bliss OS has none), so it is optional.
+  (cd data/iso-build && "$SEVENZ" x -y -o. "$ROOT/$ISO" kernel initrd.img system.sfs ramdisk.img >/dev/null 2>&1) || {
     echo "ERROR: 7z could not extract $ISO (tool: $SEVENZ)" >&2
     ls -l "$ROOT/$ISO" data/iso-build >&2
     exit 1
   }
-  for f in kernel initrd.img ramdisk.img system.sfs; do
+  for f in kernel initrd.img system.sfs; do
     [ -s "data/iso-build/$f" ] || { echo "ERROR: $f missing after ISO extraction" >&2; ls -l data/iso-build >&2; exit 1; }
   done
+  if [ -s data/iso-build/ramdisk.img ]; then
+    echo "ramdisk.img: present (will go into the system disk)"
+  else
+    echo "ramdisk.img: not in this image (skipping it)"
+  fi
   cp -f data/iso-build/kernel data/iso-build/initrd.img data/system/
   if [ ! -f data/system/sysdisk.img ]; then
     rm -rf data/iso-build/sfs data/iso-build/system.img
@@ -159,7 +171,9 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
     fi
     truncate -s 3200M data/system/sysdisk.img
     mkfs.ext4 -q -F -L stacklinux-sys data/system/sysdisk.img
-    debugfs -w -R "write data/iso-build/ramdisk.img ramdisk.img" data/system/sysdisk.img >/dev/null 2>&1
+    if [ -s data/iso-build/ramdisk.img ]; then
+      debugfs -w -R "write data/iso-build/ramdisk.img ramdisk.img" data/system/sysdisk.img >/dev/null 2>&1
+    fi
     debugfs -w -R "write data/iso-build/system.img system.img" data/system/sysdisk.img >/dev/null 2>&1
     rm -rf data/iso-build
   fi

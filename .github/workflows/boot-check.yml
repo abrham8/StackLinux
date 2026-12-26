@@ -6,6 +6,15 @@ on:
       boot_minutes:
         description: Minutes to wait for Android to boot
         default: "75"
+      iso_url:
+        description: Android image URL (empty = Android-x86 9.0-r2)
+        default: ""
+      iso_sha256:
+        description: SHA-256 of that image (empty = the 9.0-r2 checksum)
+        default: ""
+      iso_name:
+        description: File name to save the image as
+        default: ""
 
 jobs:
   boot:
@@ -25,6 +34,10 @@ jobs:
 
       - name: Install StackLinux and the Android image
         timeout-minutes: 40
+        env:
+          STACKLINUX_ISO_URL: ${{ inputs.iso_url }}
+          STACKLINUX_ISO_SHA256: ${{ inputs.iso_sha256 }}
+          STACKLINUX_ISO_NAME: ${{ inputs.iso_name }}
         run: bash scripts/install.sh
 
       - name: Start the virtual display

@@ -507,6 +507,24 @@ overlay destination applies only when Waydroid overlays are enabled.
 This optional fix and running an actual ARM-only app/game have not been tested
 in StackLinux.
 
+### Try another Android image
+
+The default guest is Android-x86 9.0-r2 (API 28). The Android 11 libndk bundle
+needs API 30 or newer. To test a newer x86_64 image, such as Bliss OS 14.x
+(Android 11), point the setup at it before the first run:
+
+```sh
+export STACKLINUX_ISO_URL="https://downloads.sourceforge.net/project/blissos-x86/Official/BlissOS14/OpenGApps/Generic/Bliss-v14.10.3-x86_64-OFFICIAL-opengapps-20241012.iso"
+export STACKLINUX_ISO_SHA256="9feb9482e6e5c41c52172a0d42a436ea808de1cfdd6b1e0187dc883b2df9085c"
+export STACKLINUX_ISO_NAME="Bliss-v14.10.3-x86_64-OFFICIAL-opengapps-20241012.iso"
+bash scripts/setup.sh
+```
+
+`STACKLINUX_ISO_SIZE` is optional. `ramdisk.img` is optional in the image: the
+setup skips it when the image has none. The `Boot check` workflow takes the
+same three values as inputs, so a cloud run can test a new image without a
+local download. Bliss OS is not tested in StackLinux yet.
+
 ## Pack a beta copy
 
 `scripts/package-beta.sh` builds the daemon, the viewer and the launcher, then
