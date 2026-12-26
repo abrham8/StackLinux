@@ -1,0 +1,43 @@
+name: Attach AppImage
+
+# Takes the AppImage from an earlier AppImage run and puts it on a release.
+# The build itself stays in appimage.yml; this only moves the finished file,
+# so the SHA-256 in the release notes still matches.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "AppImage workflow run id to take the artifact from"
+        required: true
+      tag:
+        description: "Release tag to attach it to (for example v0.1.9-beta)"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Take the AppImage from the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.run_id }}" -n stacklinux-appimage -D dl
+          ls -l dl
+          find dl -name '*.AppImage' -exec chmod 755 {} \;
+
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for f in $(find dl -name '*.AppImage'); do
+            echo "uploading $f"
+            gh release upload "${{ inputs.tag }}" "$f" --clobber
+          done
+          gh release view "${{ inputs.tag }}" --json assets --jq '.assets[] | "\(.name) \(.size)"'
