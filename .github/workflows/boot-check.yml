@@ -27,6 +27,12 @@ on:
       extra_append:
         description: Extra guest kernel parameters (for example loglevel=8 ignore_loglevel)
         default: ""
+      cpus:
+        description: Guest CPU count (empty = 2)
+        default: ""
+      mem_mb:
+        description: Guest memory in MB (empty = 3072)
+        default: ""
 
 jobs:
   boot:
@@ -70,6 +76,8 @@ jobs:
           BOOT_MINUTES: ${{ inputs.boot_minutes }}
           CONSOLE_WAIT_MINUTES: ${{ inputs.console_wait_minutes }}
           EXTRA_APPEND: ${{ inputs.extra_append }}
+          CPUS: ${{ inputs.cpus }}
+          MEM_MB: ${{ inputs.mem_mb }}
         run: |
           set -u
           export SL_HOME="$PWD/data"
@@ -102,7 +110,7 @@ jobs:
           fi
 
           curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
-            -d '{"id":"beta","name":"Cloud beta","cpus":2,"mem_mb":3072,"width":800,"height":600,"renderer":"software"}' \
+            -d "{\"id\":\"beta\",\"name\":\"Cloud beta\",\"cpus\":${CPUS:-2},\"mem_mb\":${MEM_MB:-3072},\"width\":800,\"height\":600,\"renderer\":\"software\"}" \
             http://127.0.0.1:19400/api/instances || true
           curl -fsS -m 10 -X POST http://127.0.0.1:19400/api/instances/beta/start
           echo
@@ -113,7 +121,7 @@ jobs:
           while [ "$(date +%s)" -lt "$DEADLINE" ]; do
             BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
             STATE="$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("instance",{}).get("state",""))' 2>/dev/null || true)"
-            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S)"
+            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true)"
             if [ "$STATE" = online ]; then break; fi
             if [ "$STATE" = error ]; then echo "$BODY"; break; fi
             # A guest that prints nothing on the serial console still draws its
