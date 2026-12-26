@@ -792,12 +792,12 @@ static void boot_flow(Instance* I) {
   std::string serial_tail;
   if (remaining_boot_ms() > 0 && sc.open_conn((int)std::min<int64_t>(10000, remaining_boot_ms()))) {
     // A newer guest (Android 11 on TCG) can take far longer than ten minutes to
-    // reach the console prompt. Cap the wait at 15 minutes so a guest that never
-    // prints a console shell does not eat the whole boot window; the wait is
-    // logged to serial.log so the actual guest output can be read afterwards.
+    // reach the console prompt. Android 9 on TCG needed up to 37 minutes, so cap
+    // the wait at 30 minutes and leave the rest of the boot window for adb. The
+    // wait is logged to serial.log so the actual guest output can be read after.
     const std::string serial_log = rd + "/serial.log";
     rotate_log_file(serial_log);
-    int64_t shell_wait_ms = std::min<int64_t>(remaining_boot_ms(), 900000);
+    int64_t shell_wait_ms = std::min<int64_t>(remaining_boot_ms(), 1800000);
     logmsg("[" + I->id + "] waiting for the guest console prompt (up to " +
            std::to_string(shell_wait_ms / 60000) + " min)");
     shell_ok = serial_wait(sc, "console:/ #", (int)shell_wait_ms, I->running,
@@ -852,8 +852,14 @@ static void boot_flow(Instance* I) {
       for (auto& c : t) if (c == '\n' || c == '\r') c = ' ';
       logmsg("[" + I->id + "] serial tail: " + t);
     }
-    fail(qemu_alive() ? "guest serial console did not come up" : "qemu process exited during boot");
-    return;
+    if (!qemu_alive()) {
+      fail("qemu process exited during boot");
+      return;
+    }
+    // The console prompt is only needed to set up the guest network. A guest that
+    // boots without a serial shell may still bring its network up by itself, so
+    // keep the boot going and let the adb wait decide.
+    logmsg("[" + I->id + "] no console prompt; continuing to the adb wait without the net helper");
   }
   setstate("booting");
   // Configure the guest network path and adbd over TCP through the serial console.
@@ -877,10 +883,14 @@ static void boot_flow(Instance* I) {
       "  ip rule add pref 100 from all lookup main 2>/dev/null\n"
       "  sleep 1\n"
       "done\n";
-  sc.send_line("echo " + base64_encode(net_sh) + " | base64 -d > /data/local/tmp/slnet.sh; chmod 755 /data/local/tmp/slnet.sh");
-  sc.drain((int)std::min<int64_t>(700, remaining_boot_ms()));
-  sc.send_line("setsid sh /data/local/tmp/slnet.sh </dev/null >/dev/null 2>&1 & setprop service.adb.tcp.port 5555; setprop ctl.restart adbd; echo SL_ADB_SETUP_DONE");
-  sc.drain((int)std::min<int64_t>(1500, remaining_boot_ms()));
+  if (shell_ok) {
+    sc.send_line("echo " + base64_encode(net_sh) + " | base64 -d > /data/local/tmp/slnet.sh; chmod 755 /data/local/tmp/slnet.sh");
+    sc.drain((int)std::min<int64_t>(700, remaining_boot_ms()));
+    sc.send_line("setsid sh /data/local/tmp/slnet.sh </dev/null >/dev/null 2>&1 & setprop service.adb.tcp.port 5555; setprop ctl.restart adbd; echo SL_ADB_SETUP_DONE");
+    sc.drain((int)std::min<int64_t>(1500, remaining_boot_ms()));
+  } else {
+    logmsg("[" + I->id + "] adb wait: guest network setup skipped, no console");
+  }
   // Wait for ADB to come online.
   I->adb.serial = I->serial_name();
   bool adb_ok = false;
@@ -902,7 +912,11 @@ static void boot_flow(Instance* I) {
                    (int)std::min<int64_t>(20000, remaining_boot_ms()));
     std::string st = I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms()));
     if (st == "device") { adb_ok = true; break; }
-    if (now_ms() >= next_diag) {
+    if (now_ms() >= next_diag && !shell_ok) {
+      // No console to ask: just log the adb state so a slow boot is readable.
+      next_diag = now_ms() + 60000;
+      logmsg("[" + I->id + "] adb state=" + st + " (no console for diagnostics)");
+    } else if (now_ms() >= next_diag && shell_ok) {
       // Log progress from the serial console so a slow boot is easy to read.
       next_diag = now_ms() + 60000;
       sc.drain((int)std::min<int64_t>(300, remaining_boot_ms()));

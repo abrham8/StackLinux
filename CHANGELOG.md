@@ -5,6 +5,13 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the boot no longer fails when the guest prints no serial console prompt.
+  Bliss OS 14 on a cloud runner (no KVM) reached the Android-x86 boot screen and
+  then stayed quiet for 15 minutes. The console wait is now 30 minutes (Android 9
+  on the same kind of runner needed up to 37), and if no prompt comes the boot
+  goes on to the adb wait instead of stopping. The console is only needed for
+  the guest network helper; a guest that brings its own network up can still
+  connect.
 - Fixed: the daemon gave the guest console prompt only ten minutes, so a newer
   Android image (Bliss OS 14, Android 11) failed on a slow machine with no KVM
   before it finished booting. It now waits as long as the boot limit allows,
