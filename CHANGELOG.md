@@ -5,6 +5,12 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: images that never print a serial console prompt (Bliss OS 14) can now
+  use adb. The image setup adds `service.adb.tcp.port=5555` to the guest
+  `build.prop`, so the guest starts adb over TCP by itself.
+- Added: `SL_EXTRA_APPEND` and `SL_CONSOLE_WAIT_MS` let a boot check add guest
+  kernel parameters and cut the console wait. The Boot check workflow passes
+  them as `extra_append` and `console_wait_minutes`.
 - Added: the Boot check workflow takes an optional ARM translation step
   (`install_libndk`: empty, `verify` or `install`). It reads the guest API
   level, runs `scripts/install-libndk.sh --verify`, and installs libndk when

@@ -21,6 +21,12 @@ on:
       install_libndk:
         description: ARM translation step (empty = skip, verify = check the guest only, install = download and install)
         default: ""
+      console_wait_minutes:
+        description: Minutes to wait for a guest serial console prompt (0 = 30)
+        default: "15"
+      extra_append:
+        description: Extra guest kernel parameters (for example loglevel=8 ignore_loglevel)
+        default: ""
 
 jobs:
   boot:
@@ -62,6 +68,8 @@ jobs:
         env:
           DISPLAY: ":99"
           BOOT_MINUTES: ${{ inputs.boot_minutes }}
+          CONSOLE_WAIT_MINUTES: ${{ inputs.console_wait_minutes }}
+          EXTRA_APPEND: ${{ inputs.extra_append }}
         run: |
           set -u
           export SL_HOME="$PWD/data"
@@ -71,6 +79,15 @@ jobs:
           BOOT_MS=$(( ${BOOT_MINUTES:-75} * 60000 ))
           export SL_BOOT_TIMEOUT_MS="$BOOT_MS"
           export SL_ADB_WAIT_MS="$BOOT_MS"
+          # Images without a serial shell (Bliss OS 14) would waste the boot
+          # window waiting for a prompt that never comes.
+          if [ "${CONSOLE_WAIT_MINUTES:-0}" = "0" ]; then
+            unset SL_CONSOLE_WAIT_MS
+          else
+            export SL_CONSOLE_WAIT_MS=$(( ${CONSOLE_WAIT_MINUTES:-15} * 60000 ))
+          fi
+          # Optional extra guest kernel parameters, for a diagnosis run.
+          export SL_EXTRA_APPEND="${EXTRA_APPEND:-}"
           # bin/stacklinuxd is a shell wrapper. The git copy may have lost its
           # executable bit, so start it through bash.
           (STACKLINUXD_BIN="$PWD/build/stacklinuxd" nohup bash bin/stacklinuxd --port 19400 --home "$SL_HOME" >> logs/daemon.out 2>&1 &)
