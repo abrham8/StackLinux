@@ -13,6 +13,9 @@ Every release here is a beta. Download the newest beta tarball from the
   (QEMU and X11 pieces), so host programs use host libraries again.
 - New: a cloud check boots Android inside the released AppImage, so the file
   people download is tested, not only the tarball.
+- Fixed: the tarball was built on the newest Ubuntu, so its binaries needed
+  glibc 2.38 and would not start on Debian 12. The tarball is now built on
+  Ubuntu 22.04, the same baseline as the AppImage (glibc 2.35).
 
 ## v0.1.9-beta
 
