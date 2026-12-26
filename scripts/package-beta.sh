@@ -80,6 +80,8 @@ cp "$BUILD/stacklinuxd" "$BUILD/stacklinux-viewer" "$BUILD/stacklinux-launcher" 
 cp "$ROOT/bin/stacklinuxd" "$STAGE/bin/stacklinuxd" 2>/dev/null || true
 chmod 755 "$STAGE/bin/stacklinuxd" 2>/dev/null || true
 cp "$ROOT"/scripts/*.sh "$STAGE/scripts/" 2>/dev/null || true
+# Helper programs that are not shell scripts (qmp-screendump.py is a python tool).
+cp "$ROOT"/scripts/*.py "$STAGE/scripts/" 2>/dev/null || true
 cp -r "$ROOT/tools/." "$STAGE/tools/" 2>/dev/null || true
 cp -r "$ROOT/android/." "$STAGE/android/" 2>/dev/null || true
 # The self test compiles small test programs from the source tree, so ship the
