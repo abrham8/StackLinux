@@ -50,6 +50,8 @@ jobs:
 
       - name: Check the bundled QEMU
         # A clear reason here saves a long guess when the boot step fails.
+        env:
+          STACKLINUX_APPIMAGE_DIR: ${{ github.workspace }}/appdata
         run: |
           SYS="$STACKLINUX_APPIMAGE_DIR/.toolchain/sys"
           QEMU="$SYS/usr/bin/qemu-system-x86_64"
