@@ -8,6 +8,10 @@
 # libraries from the bundle. Newer hosts have their own copy, and a bundled
 # program that needs one finds the host copy through the default loader path.
 #
+# Half a chain is worse than none: a new host libgnutls.so.30 with the older
+# bundled libhogweed.so.6 fails with "undefined symbol ... HOGWEED_6". So the
+# whole crypto/TLS chain goes, and the host set stays together.
+#
 # Usage: bash scripts/prune-toolchain-libs.sh [SYS_PREFIX]
 #   SYS_PREFIX defaults to ${STACKLINUX_SYS:-<root>/.toolchain/sys}
 
@@ -23,6 +27,8 @@ SYS="${1:-${STACKLINUX_SYS:-$ROOT/.toolchain/sys}}"
 PRUNE=(
   libssl.so.*      libcrypto.so.*   libssl3.so
   libgnutls.so.*   libgcrypt.so.*   libgpg-error.so.*
+  libhogweed.so.*  libnettle.so.*   libgmp.so.*
+  libtasn1.so.*    libidn2.so.*     libunistring.so.*  libp11-kit.so.*
   libsystemd.so.*  libudev.so.*     libblkid.so.*    libmount.so.*
   libacl.so.*      libattr.so.*     libselinux.so.*  libcap.so.*
   libpcre2-8.so.*  libpcreposix.so.*
