@@ -798,12 +798,12 @@ static void boot_flow(Instance* I) {
   sc.path = rd + "/serial.sock";
   bool shell_ok = false;
   std::string serial_tail;
+  const std::string serial_log = rd + "/serial.log";
   if (remaining_boot_ms() > 0 && sc.open_conn((int)std::min<int64_t>(10000, remaining_boot_ms()))) {
     // A newer guest (Android 11 on TCG) can take far longer than ten minutes to
     // reach the console prompt. Android 9 on TCG needed up to 37 minutes, so cap
     // the wait at 30 minutes and leave the rest of the boot window for adb. The
     // wait is logged to serial.log so the actual guest output can be read after.
-    const std::string serial_log = rd + "/serial.log";
     rotate_log_file(serial_log);
     int64_t shell_wait_ms = std::min<int64_t>(remaining_boot_ms(), 1800000);
     // A guest that never prints a console prompt (Bliss OS 14) only wastes the
@@ -919,6 +919,11 @@ static void boot_flow(Instance* I) {
   int64_t adb_end = I->boot_deadline_ms;
   if (adb_wait_ms < I->boot_deadline_ms - adb_started) adb_end = adb_started + adb_wait_ms;
   int64_t next_diag = now_ms();
+  // A guest that prints nothing on the console may still be booting, or it may be
+  // stuck. Track the size of serial.log so each adb wait line says how long the
+  // guest has been silent.
+  int64_t last_serial_bytes = file_size(serial_log);
+  int64_t serial_idle_since = now_ms();
   while (I->running && now_ms() < adb_end) {
     if (!qemu_alive()) { fail("qemu process exited during boot"); return; }
     if (remaining_boot_ms() == 0) { timeout_failure(); return; }
@@ -929,7 +934,11 @@ static void boot_flow(Instance* I) {
     if (now_ms() >= next_diag && !shell_ok) {
       // No console to ask: just log the adb state so a slow boot is readable.
       next_diag = now_ms() + 60000;
-      logmsg("[" + I->id + "] adb state=" + st + " (no console for diagnostics)");
+      int64_t sb = file_size(serial_log);
+      if (sb != last_serial_bytes) { last_serial_bytes = sb; serial_idle_since = now_ms(); }
+      logmsg("[" + I->id + "] adb state=" + st + " (no console for diagnostics) serial=" +
+             std::to_string(sb < 0 ? 0 : sb) + " bytes, silent " +
+             std::to_string((now_ms() - serial_idle_since) / 1000) + "s");
     } else if (now_ms() >= next_diag && shell_ok) {
       // Log progress from the serial console so a slow boot is easy to read.
       next_diag = now_ms() + 60000;
