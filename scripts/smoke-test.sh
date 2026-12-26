@@ -85,6 +85,13 @@ fi
 [[ "$houdini_output" == *"dry run: nothing was changed"* ]] || fail "houdini install dry-run output"
 pass "test-install-houdini --dry-run"
 
+if ! default_prop_output="$(bash "$ROOT/scripts/test-patch-default-prop.sh" 2>&1)"; then
+  printf '%s\n' "$default_prop_output"
+  fail "ramdisk default.prop patch test"
+fi
+[[ "$default_prop_output" == *"0 FAIL"* ]] || fail "ramdisk default.prop patch output"
+pass "test-patch-default-prop"
+
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
   fail "release and README dry-run"
 fi

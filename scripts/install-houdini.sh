@@ -19,6 +19,7 @@ FOLDER="9.0"
 IMAGE="${STACKLINUX_SYSTEM_IMG:-$ROOT/data/iso-build/system.img}"
 WORK="${STACKLINUX_HOUDINI_DIR:-$ROOT/data/houdini}"
 ABI=both
+RAMDISKS=()
 DRY_RUN=0
 GROW=1
 VERIFY=0
@@ -42,6 +43,8 @@ Options:
                     (default: both)
   --work DIR        where the downloaded payload is cached
                     (default: data/houdini)
+  --ramdisk PATH    also set the native bridge in this ramdisk default.prop
+                    (repeatable; the ramdisk overrides build.prop at boot)
   --no-grow         do not grow the image when it has too little free space
   --verify          only check what is in the image, change nothing
   --dry-run         print the plan, change nothing
@@ -64,6 +67,7 @@ while [ "$#" -gt 0 ]; do
     --image) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; IMAGE="$2"; shift 2 ;;
     --abi) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; ABI="$2"; shift 2 ;;
     --work) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; WORK="$2"; shift 2 ;;
+    --ramdisk) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; RAMDISKS+=("$2"); shift 2 ;;
     --no-grow) GROW=0; shift ;;
     --verify) VERIFY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -234,6 +238,7 @@ patch_build_prop() {
   debugfs -R "dump $prefix/build.prop $bp" "$IMAGE" >/dev/null 2>&1 || die "could not read build.prop"
   sed -i \
     -e 's|^ro\.dalvik\.vm\.native\.bridge=.*|ro.dalvik.vm.native.bridge=libhoudini.so|' \
+    -e 's|^ro\.enable\.native\.bridge\.exec=.*|ro.enable.native.bridge.exec=1|' \
     -e 's|^ro\.product\.cpu\.abilist=.*|ro.product.cpu.abilist=x86_64,x86,arm64-v8a,armeabi-v7a,armeabi|' \
     -e 's|^ro\.product\.cpu\.abilist64=.*|ro.product.cpu.abilist64=x86_64,arm64-v8a|' \
     "$bp"
@@ -304,6 +309,12 @@ ro.enable.native.bridge.exec=1
 ro.dalvik.vm.isa.arm=x86
 ro.dalvik.vm.isa.arm64=x86_64
 EOF
+  # A second, older line with 0 would be read after the good one by some
+  # loaders, so refuse it instead of hoping.
+  if grep -qx 'ro\.enable\.native\.bridge\.exec=0' "$bp"; then
+    printf '  MISS ro.enable.native.bridge.exec=0 is still in build.prop\n'
+    bad=1
+  fi
   local abis; abis="$(grep '^ro\.product\.cpu\.abilist=' "$bp" | head -1)"
   case "$abis" in
     *arm64-v8a*|*armeabi-v7a*) printf '  OK   %s\n' "$abis" ;;
@@ -328,6 +339,22 @@ EOF
   [ "$arch64" = 1 ] && [ "$arch32" = 1 ] && printf '  OK   both ARM halves are in the image\n'
   for f in "${want[@]}"; do
     if image_has "$prefix$f"; then printf '  OK   %s\n' "$f"; else printf '  MISS %s\n' "$f"; bad=1; fi
+  done
+
+  # A ramdisk default.prop that still names another bridge beats the build.prop.
+  for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
+    if [ ! -s "$rd" ]; then
+      printf '  MISS ramdisk %s (not found)\n' "$rd"
+      bad=1
+      continue
+    fi
+    python3 "$ROOT/scripts/patch-default-prop.py" "$rd" --check \
+      ro.dalvik.vm.native.bridge=libhoudini.so >/dev/null 2>&1
+    case $? in
+      0) printf '  OK   ramdisk %s sets libhoudini.so\n' "$rd" ;;
+      1) printf '  MISS ramdisk %s does not set libhoudini.so\n' "$rd"; bad=1 ;;
+      *) printf '  OK   ramdisk %s has no default.prop (nothing overrides build.prop)\n' "$rd" ;;
+    esac
   done
   if [ "$bad" = 0 ]; then
     say "PASS: Houdini and the ARM properties are in the image"
@@ -355,6 +382,7 @@ say "ABI: $ABI"
 if [ "$DRY_RUN" = 1 ]; then
   say "plan: download Houdini $FOLDER (pin ${PIN:0:12}), stage the $ABI files,"
   say "      write them into the image with debugfs, patch build.prop,"
+  say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
   say "      add the binfmt boot service, then print what changed."
   say "dry run: nothing was changed"
   exit 0
@@ -438,6 +466,19 @@ rm -f "$CMDS"
 
 patch_build_prop "$PREFIX"
 write_binfmt_init "$PREFIX"
+
+# The ramdisk default.prop wins over build.prop, so the bridge has to be set
+# in both places. The stock Android 9 ramdisk says libnb.so and that silently
+# wins, even with the build.prop line in place.
+for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
+  [ -s "$rd" ] || { say "note: ramdisk $rd is missing, so its default.prop was not patched"; continue; }
+  if python3 "$ROOT/scripts/patch-default-prop.py" "$rd" \
+       ro.dalvik.vm.native.bridge=libhoudini.so ro.enable.native.bridge.exec=1; then
+    say "patched the ramdisk default.prop in $rd"
+  else
+    say "WARN: could not patch the ramdisk default.prop in $rd (the build.prop line is set)"
+  fi
+done
 
 if [ "$ABI" = arm64 ] && [ "$(image_file_size "$PREFIX/lib/libhoudini.so")" = "0" ]; then
   say "note: the image still has the empty 32-bit placeholder, so 32-bit ARM apps will not run."

@@ -260,9 +260,15 @@ SLNET_RC
     # (for example Roblox mobile) can install and run.
     if [ "${STACKLINUX_WITH_HOUDINI:-0}" = 1 ]; then
       echo "Installing Intel Houdini (ARM translation) into the system image"
+      # The ramdisks carry a default.prop that overrides build.prop, and the
+      # stock Android 9 one names its own bridge (libnb.so). Patch them too,
+      # or Houdini never loads.
+      HOUDINI_RAMDISKS=()
+      [ -s data/iso-build/ramdisk.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/iso-build/ramdisk.img)
+      [ -s data/system/initrd.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/system/initrd.img)
       if bash scripts/install-houdini.sh --image data/iso-build/system.img \
-           --abi "${STACKLINUX_HOUDINI_ABI:-both}"; then
-        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img --verify | tail -1)"
+           --abi "${STACKLINUX_HOUDINI_ABI:-both}" ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}}; then
+        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
       else
         echo "WARNING: Houdini install failed; ARM apps will not run in this image."
       fi
