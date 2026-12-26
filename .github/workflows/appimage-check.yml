@@ -48,6 +48,17 @@ jobs:
           sleep 3
           test -S /tmp/.X11-unix/X99 || { echo "no X display on :99"; exit 1; }
 
+      - name: Check the bundled QEMU
+        # A clear reason here saves a long guess when the boot step fails.
+        run: |
+          SYS="$STACKLINUX_APPIMAGE_DIR/.toolchain/sys"
+          QEMU="$SYS/usr/bin/qemu-system-x86_64"
+          ls -l "$QEMU" || true
+          LD_LIBRARY_PATH="$SYS/usr/lib/x86_64-linux-gnu:$SYS/lib/x86_64-linux-gnu:$SYS/usr/lib" \
+            "$QEMU" --version || echo "bundled QEMU did not start (exit $?)"
+          echo "libraries not found:"
+          ldd "$QEMU" 2>&1 | grep 'not found' || echo "  none"
+
       - name: Boot Android inside the AppImage
         env:
           DISPLAY: ":99"
