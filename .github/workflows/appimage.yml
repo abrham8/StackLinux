@@ -27,6 +27,10 @@ jobs:
             p7zip-full squashfs-tools
 
       - name: Install StackLinux without the Android image
+        # The bundle must not lean on the build machine's libraries, so fetch
+        # every package QEMU and Xvfb need instead of skipping installed ones.
+        env:
+          STACKLINUX_BUNDLE_TOOLCHAIN: "1"
         run: bash scripts/install.sh --skip-image
 
       - name: Pack the AppImage

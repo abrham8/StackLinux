@@ -233,7 +233,13 @@ def main():
     os.makedirs(prefix, exist_ok=True)
     pkgs = load_index(refresh=args.refresh)
     log(f"index: {len(pkgs)} packages")
-    host = installed_host_packages()
+    # A normal install can lean on the host's own libraries. A portable bundle
+    # (the AppImage) cannot: the target machine may have none of them, so
+    # STACKLINUX_BUNDLE_TOOLCHAIN=1 extracts every package it resolves.
+    if os.environ.get("STACKLINUX_BUNDLE_TOOLCHAIN") == "1":
+        host = set()
+    else:
+        host = installed_host_packages()
     selected, unresolved = resolve(pkgs, args.packages, host)
     log(f"resolved {len(selected)} packages to extract; unresolved={unresolved}")
     debdir = os.path.join(cache_dir(), "debs")
