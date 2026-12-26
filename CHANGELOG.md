@@ -1,0 +1,76 @@
+# Changelog
+
+Every release here is a beta. Download the newest beta tarball from the
+[releases page](https://github.com/abrham8/StackLinux/releases).
+
+## Unreleased (after v0.1.7-beta)
+
+- `scripts/check-release.sh` compares the README download with the real
+  release: tag, file name, size and SHA-256. The build workflow runs it on
+  every push to main.
+- CI now packs the beta and runs its self test from the unpacked tarball.
+
+## v0.1.7-beta
+
+- `verify-beta.sh` warms up the display before it measures the frame rate,
+  so the first slow frames do not skew the result.
+
+## v0.1.6-beta
+
+- The beta package now includes the sources its self test compiles. Before
+  this, the package worked but its own check could not run.
+
+## v0.1.5-beta
+
+- The daemon writes bounded logs, and a new script collects a bug report
+  with the logs and host details.
+- Stale QEMU processes from an old instance are cleaned up on startup.
+
+## v0.1.4-beta
+
+- The daemon limits how many stream decoders run at the same time, so many
+  instances do not eat all the CPU.
+
+## v0.1.3-beta
+
+- A QEMU boot now fails with a clear error when it runs past its overall
+  time limit, instead of hanging.
+- The `json.hpp` download retries and falls back to a second host.
+
+## v0.1.2-beta
+
+- The display stream recovers when ffmpeg exits or stalls. Before this, the
+  window went black until the instance restarted.
+- libndk: the QEMU system partition is writable and the native bridge is set
+  in the ramdisk, so ARM apps can run on the Android 9 guest.
+- `verify-beta.sh` takes `--cpus` and `--mem`. The defaults are 4 vCPU and
+  4096 MB.
+- Docs: ARM apps need an Android 11 guest for full support.
+
+## v0.1.1-beta
+
+- Display stream fix for ffmpeg 7.x: no `-fflags nobuffer`, and auto mode
+  uses software decode. VAAPI is now opt-in.
+- The daemon picks QEMU when Waydroid cannot start, instead of failing.
+- New troubleshooting section in the README for slow display, backend and
+  window problems.
+
+## v0.1.0-beta
+
+First public beta.
+
+- QEMU backend: boot Android, start and stop instances, install an APK.
+- Fast display: the daemon reads the scrcpy H.264 stream and the viewer
+  blits it from shared memory. At 800x600 the stream runs at 79 to 80 fps
+  and the viewer window at 48 to 53 fps.
+- Every app can open in its own resizable desktop window, with saved size
+  and position.
+- Launcher: AndroidBox-inspired layout, smooth text, rounded cards, search,
+  Start all and Stop all.
+- Keymap editor inside the viewer, and desktop shortcuts for apps.
+- ARM translation with libndk.
+- One-command setup and APK install: `scripts/install.sh` and
+  `scripts/add-app.sh`.
+- `scripts/verify-beta.sh` checks a whole run in one command.
+- Cloud boot check: the full path (install, boot, adb, scrcpy input, own
+  window) passes on a runner with no KVM.
