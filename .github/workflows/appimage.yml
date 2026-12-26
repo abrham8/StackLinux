@@ -1,0 +1,44 @@
+name: AppImage
+
+# Builds one AppImage file for StackLinux on a clean cloud machine, with the
+# userspace toolchain (QEMU, Xvfb, X11 helpers) inside it. The Android image is
+# not inside; the app downloads it on first use.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl python3 \
+            libx11-dev libxt-dev libxext-dev libxft-dev libfontconfig1-dev libfreetype-dev \
+            ffmpeg xvfb xdotool x11-xkb-utils x11-apps imagemagick \
+            p7zip-full squashfs-tools
+
+      - name: Install StackLinux without the Android image
+        run: bash scripts/install.sh --skip-image
+
+      - name: Pack the AppImage
+        run: bash scripts/package-appimage.sh --no-build --keep
+
+      - name: Run the self test inside the AppImage
+        run: |
+          set -euo pipefail
+          APPIMAGE="$(ls dist/StackLinux-*-x86_64.AppImage | head -1)"
+          export STACKLINUX_APPIMAGE_DIR="$RUNNER_TEMP/sl-appimage"
+          "$APPIMAGE" --appimage-extract-and-run shell bash scripts/smoke-test.sh
+
+      - name: Upload the AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: stacklinux-appimage
+          path: dist/StackLinux-*-x86_64.AppImage
+          if-no-files-found: error
