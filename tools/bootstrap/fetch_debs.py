@@ -18,7 +18,35 @@ MIRRORS = [
     "http://archive.ubuntu.com/ubuntu",
     "http://security.ubuntu.com/ubuntu",
 ]
-SUITES = ["noble", "noble-updates", "noble-security"]
+# The packages we extract must run on this machine, so take the Ubuntu release
+# that matches the host. noble packages on a jammy host need glibc 2.38 and
+# refuse to start. STACKLINUX_UBUNTU_SUITE overrides the choice.
+UBUNTU_CODENAMES = {
+    "20.04": "focal", "22.04": "jammy", "24.04": "noble", "26.04": "resolute",
+}
+DEFAULT_SUITE = "noble"
+
+
+def host_suite():
+    forced = os.environ.get("STACKLINUX_UBUNTU_SUITE", "").strip()
+    if forced:
+        return forced
+    try:
+        with open("/etc/os-release", encoding="utf-8") as f:
+            values = dict(
+                line.rstrip("\n").split("=", 1)
+                for line in f
+                if "=" in line
+            )
+    except OSError:
+        return DEFAULT_SUITE
+    if values.get("ID", "").strip('"') != "ubuntu":
+        return DEFAULT_SUITE
+    version = values.get("VERSION_ID", "").strip('"')
+    return UBUNTU_CODENAMES.get(version, DEFAULT_SUITE)
+
+
+SUITES = [host_suite(), host_suite() + "-updates", host_suite() + "-security"]
 COMPONENTS = ["main", "universe"]
 ARCH = "amd64"
 
