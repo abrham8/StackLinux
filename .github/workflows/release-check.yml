@@ -1,0 +1,107 @@
+name: Release check
+
+# Downloads the beta tarball that is on the public release page and tests it on
+# a clean cloud machine, so a release can be checked without the laptop.
+# The first half runs always: the file must match README.md and the unpacked
+# package must pass its self test. The second half boots Android and runs
+# scripts/verify-beta.sh inside the unpacked package when verify is true.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to download
+        default: "v0.1.8-beta"
+      boot_minutes:
+        description: Minutes to wait for Android to boot
+        default: "60"
+      verify:
+        description: Boot Android and run verify-beta.sh inside the package
+        type: boolean
+        default: true
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl python3 \
+            libx11-dev libxt-dev libxext-dev libxft-dev libfontconfig1-dev libfreetype-dev \
+            ffmpeg xvfb xdotool x11-xkb-utils x11-apps imagemagick
+
+      - name: Download the release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "${{ inputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'stacklinux-beta-*.tar.gz' \
+            --dir dl
+          ls -l dl
+          sha256sum dl/*.tar.gz
+
+      - name: Release asset matches README
+        run: |
+          set -euo pipefail
+          ASSET="$(ls dl/stacklinux-beta-*.tar.gz | head -1)"
+          bash scripts/check-release.sh --asset "$ASSET" "${{ inputs.tag }}"
+
+      - name: Unpack and run the package self test
+        run: |
+          set -euo pipefail
+          mkdir -p run
+          tar xzf dl/stacklinux-beta-*.tar.gz -C run
+          cd run/stacklinux-beta
+          bash scripts/smoke-test.sh
+
+      - name: Host check (report only)
+        run: |
+          cd run/stacklinux-beta
+          bash scripts/check-host.sh || true
+
+      - name: Start the virtual display
+        if: ${{ inputs.verify }}
+        run: |
+          set -euo pipefail
+          cd run/stacklinux-beta
+          mkdir -p logs
+          # The userspace script uses a user namespace, which GitHub runners block.
+          if ! bash scripts/start-xvfb.sh :99; then
+            echo "start-xvfb.sh failed; trying the system Xvfb"
+            (Xvfb :99 -screen 0 1280x900x24 -nolisten tcp > logs/xvfb-system.log 2>&1 &)
+            sleep 3
+          fi
+          test -S /tmp/.X11-unix/X99 || { echo "no X display on :99"; tail -20 logs/xvfb-system.log 2>/dev/null; exit 1; }
+
+      - name: Verify the unpacked beta
+        if: ${{ inputs.verify }}
+        env:
+          DISPLAY: ":99"
+        run: |
+          set -uo pipefail
+          cd run/stacklinux-beta
+          bash scripts/verify-beta.sh --wait "${{ inputs.boot_minutes }}" --cpus 4 --mem 4096
+
+      - name: Stop the instance
+        if: always() && inputs.verify
+        run: |
+          curl -fsS -m 20 -X POST http://127.0.0.1:19400/api/instances/beta/stop || true
+          curl -fsS -m 10 http://127.0.0.1:19400/api/status | head -c 2000 || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-check-logs
+          path: |
+            run/stacklinux-beta/logs/
+            run/stacklinux-beta/data/instances/**/*.log
+          if-no-files-found: warn
