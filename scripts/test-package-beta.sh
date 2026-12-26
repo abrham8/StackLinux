@@ -35,7 +35,7 @@ if [ "$DRY" -eq 1 ]; then
   say "dry run: no file is built or changed"
   say "would pack: bash scripts/package-beta.sh --no-build"
   say "would unpack the tarball into a temp folder"
-  say "would check: bin/stacklinuxd, scripts/smoke-test.sh, daemon source, RUN-ME.md, CHANGELOG.md"
+  say "would check: bin/stacklinuxd, scripts/smoke-test.sh, scripts/qmp-screendump.py, daemon source, RUN-ME.md, CHANGELOG.md"
   say "would run: bash scripts/smoke-test.sh inside the unpacked package"
   say "PASS: plan is complete"
   exit 0
@@ -65,7 +65,7 @@ tar -xzf "$TARBALL" -C "$TMP" || fail "could not unpack the tarball"
 PKG="$TMP/stacklinux-beta"
 [ -d "$PKG" ] || fail "the tarball has no stacklinux-beta folder"
 
-for path in bin/stacklinuxd scripts/smoke-test.sh daemon/Makefile viewer/stacklinux-viewer.cpp RUN-ME.md CHANGELOG.md; do
+for path in bin/stacklinuxd scripts/smoke-test.sh scripts/qmp-screendump.py daemon/Makefile viewer/stacklinux-viewer.cpp RUN-ME.md CHANGELOG.md; do
   [ -e "$PKG/$path" ] || fail "the package is missing $path"
 done
 say "package holds the binaries, the scripts, the sources, RUN-ME.md and CHANGELOG.md"
