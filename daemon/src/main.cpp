@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <fcntl.h>
+#include <functional>
 #include <limits>
 #include <netinet/in.h>
 #include <poll.h>
@@ -550,20 +551,27 @@ static void waydroid_flow(Instance* I) {
   }
 }
 
-static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run) {
+static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run,
+                        const std::function<void(size_t)>& progress = nullptr, std::string* tail = nullptr) {
   std::string acc;
   int64_t end = now_ms() + timeout_ms;
+  int64_t next_note = now_ms() + 60000;
   char buf[65536];
   while (run && now_ms() < end) {
-    if (acc.find(pat) != std::string::npos) return true;
+    if (acc.find(pat) != std::string::npos) break;
     struct pollfd pf{sc.fd, POLLIN, 0};
     int pr = poll(&pf, 1, 300);
+    if (now_ms() >= next_note) {
+      next_note = now_ms() + 60000;
+      if (progress) progress(acc.size());
+    }
     if (pr <= 0) continue;
     ssize_t k = recv(sc.fd, buf, sizeof(buf), 0);
     if (k <= 0) break;
     acc.append(buf, (size_t)k);
     if (acc.size() > (4u << 20)) acc = acc.substr(acc.size() - (1u << 20));
   }
+  if (tail) *tail = acc.size() > 2000 ? acc.substr(acc.size() - 2000) : acc;
   return acc.find(pat) != std::string::npos;
 }
 
@@ -776,9 +784,25 @@ static void boot_flow(Instance* I) {
   SerialConsole sc;
   sc.path = rd + "/serial.sock";
   bool shell_ok = false;
+  std::string serial_tail;
   if (remaining_boot_ms() > 0 && sc.open_conn((int)std::min<int64_t>(10000, remaining_boot_ms()))) {
-    shell_ok = serial_wait(sc, "console:/ #",
-                           (int)std::min<int64_t>(600000, remaining_boot_ms()), I->running);
+    // A newer guest (Android 11 on TCG) can take far longer than ten minutes to
+    // reach the console prompt, so wait as long as the boot deadline allows.
+    // Log the bytes seen each minute so a stuck boot is easy to read.
+    int64_t shell_wait_ms = std::min<int64_t>(remaining_boot_ms(), 3600000);
+    logmsg("[" + I->id + "] waiting for the guest console prompt (up to " +
+           std::to_string(shell_wait_ms / 60000) + " min)");
+    shell_ok = serial_wait(sc, "console:/ #", (int)shell_wait_ms, I->running,
+                           [&](size_t seen) {
+                             logmsg("[" + I->id + "] serial: " + std::to_string(seen) +
+                                    " bytes, no console prompt yet");
+                           },
+                           &serial_tail);
+    // Some images drop to a user shell prompt instead of a root one.
+    if (!shell_ok && serial_tail.find("console:/ $") != std::string::npos) {
+      logmsg("[" + I->id + "] guest console is a user shell (console:/ $); continuing");
+      shell_ok = true;
+    }
   }
   if (!I->running) return;
   auto qemu_alive = [&]() { return proc_alive(I->qemu_pid); };
@@ -811,6 +835,11 @@ static void boot_flow(Instance* I) {
     return false;
   };
   if (!shell_ok) {
+    if (!serial_tail.empty()) {
+      std::string t = serial_tail;
+      for (auto& c : t) if (c == '\n' || c == '\r') c = ' ';
+      logmsg("[" + I->id + "] serial tail: " + t);
+    }
     fail(qemu_alive() ? "guest serial console did not come up" : "qemu process exited during boot");
     return;
   }
