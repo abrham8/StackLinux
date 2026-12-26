@@ -30,9 +30,10 @@ SHA-256: `5c4005e9538ccdc43638cf8eff3cf672047b854add04b7a0b79c98bb1ccba13e`
 **Tarball.** Download `stacklinux-beta-20261226.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
 setup. The package also carries the source, so the self test and a rebuild work
-inside it.
+inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
+glibc 2.35, the same as the AppImage.
 
-SHA-256: `b0851717cce823fb5b92b4316f7639b6dd3b4b1968cd08c7d95196702d83cda0`
+SHA-256: `624730455e13fea24d09721c62e149c2d99d5f81150bc8c1fe11b50b20119033`
 
 Check that this download section matches the real release and the file:
 
