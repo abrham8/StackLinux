@@ -18,6 +18,9 @@ on:
       iso_size:
         description: Image size in bytes (0 = unknown, checksum only)
         default: ""
+      install_libndk:
+        description: ARM translation step (empty = skip, verify = check the guest only, install = download and install)
+        default: ""
 
 jobs:
   boot:
@@ -124,6 +127,32 @@ jobs:
           tail -40 data/instances/beta/scrcpy.log 2>/dev/null || true
           curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance-input.json || true
           cat logs/instance-input.json || true
+
+      # Optional: check or install the ARM translation layer (libndk) on this
+      # guest. It needs Android API 30 or newer, so it only makes sense with the
+      # Android 11 image. The installer exits 3 on an older guest; that is a
+      # result, not a job failure, so the logs keep it.
+      - name: ARM translation check (optional)
+        if: inputs.install_libndk != ''
+        timeout-minutes: 40
+        run: |
+          set -u
+          export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
+          PORT="$(python3 -c 'import json; print(json.load(open("logs/instance-input.json"))["instance"]["adb_port"])' 2>/dev/null || echo 15557)"
+          SERIAL="127.0.0.1:$PORT"
+          export ANDROID_SERIAL="$SERIAL"
+          echo "adb serial $SERIAL"
+          adb connect "$SERIAL" || true
+          adb -s "$SERIAL" wait-for-device || true
+          adb -s "$SERIAL" shell getprop ro.build.version.sdk | tee logs/libndk-guest.txt || true
+          adb -s "$SERIAL" shell getprop ro.product.cpu.abilist | tee -a logs/libndk-guest.txt || true
+          bash scripts/install-libndk.sh --serial "$SERIAL" --verify > logs/libndk-verify.log 2>&1 || true
+          echo "--- verify ---"
+          cat logs/libndk-verify.log || true
+          if [ "${{ inputs.install_libndk }}" = install ]; then
+            echo "--- install ---"
+            bash scripts/install-libndk.sh --serial "$SERIAL" 2>&1 | tee logs/libndk-install.log || true
+          fi
 
       - name: Own window check
         env:
