@@ -3,15 +3,14 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
-## Unreleased (after v0.1.7-beta)
+## v0.1.8-beta
 
-- `scripts/check-release.sh` compares the README download with the real
-  release: tag, file name, size and SHA-256. The build workflow runs it on
-  every push to main.
-- CI now packs the beta and runs its self test from the unpacked tarball.
-- The beta package now includes `CHANGELOG.md`, and `RUN-ME.md` points to it.
-- `scripts/check-release.sh` also checks that `CHANGELOG.md` has a section for
-  the release the README points at.
+- The beta package now includes `CHANGELOG.md`, so you can read what changed
+  in each version without looking at the commits.
+- `check-release.sh` also checks that `CHANGELOG.md` has a section for the
+  release the README points at, so a beta cannot ship without notes.
+- CI packs the beta and runs its self test from the unpacked tarball, and
+  `check-release.sh` keeps the README download honest.
 
 ## v0.1.7-beta
 
