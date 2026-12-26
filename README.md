@@ -25,7 +25,7 @@ The first run unpacks it into `~/.local/share/stacklinux/appimage/`. It needs
 FUSE to mount itself; without FUSE add `--appimage-extract-and-run`. The Android
 image is still a separate download. It runs on Debian 12 and newer (glibc 2.35+).
 
-SHA-256: `a729644e2a2fc7f5f46240a949cafcab190ca8d9f307decbcd1e4e4d8a7837bb`
+SHA-256: `5c4005e9538ccdc43638cf8eff3cf672047b854add04b7a0b79c98bb1ccba13e`
 
 **Tarball.** Download `stacklinux-beta-20261226.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
