@@ -54,8 +54,30 @@ ADB=(adb)
 
 say() { printf '[libndk] %s\n' "$*"; }
 
+guest_sdk() {
+  "${ADB[@]}" shell getprop ro.build.version.sdk | tr -d '\r'
+}
+
+# The Android 11 libndk bundle needs API 30 or newer. On older guests (the
+# Android 9 image) the native bridge never maps into zygote and ARM apps crash.
+check_guest_sdk() {
+  local sdk="$1"
+  case "$sdk" in
+    ''|*[!0-9]*)
+      say "WARN: could not read the guest Android version (ro.build.version.sdk='$sdk')"
+      return 0
+      ;;
+  esac
+  if [ "$sdk" -lt 30 ]; then
+    say "FAIL: guest is Android API $sdk. The Android 11 libndk bundle needs API 30 or newer."
+    say "FAIL: ARM apps (for example Roblox) will crash on launch with UnsatisfiedLinkError."
+    return 3
+  fi
+  return 0
+}
+
 verify_bridge() {
-  local prop value abis
+  local prop value abis sdk
   local -a checks=(
     ro.dalvik.vm.native.bridge=libndk_translation.so
     ro.enable.native.bridge.exec=1
@@ -75,8 +97,12 @@ verify_bridge() {
     [ "$actual" = "$value" ] || { say "FAIL: expected $value"; return 1; }
   done
   say "adb shell getprop ro.product.cpu.abilist"
+  say "adb shell getprop ro.build.version.sdk"
   [ "$DRY_RUN" = 1 ] && return 0
   abis="$("${ADB[@]}" shell getprop ro.product.cpu.abilist | tr -d '\r')"
+  sdk="$(guest_sdk)"
+  printf '  ro.build.version.sdk=%s\n' "$sdk"
+  check_guest_sdk "$sdk" || return 3
   printf '  ro.product.cpu.abilist=%s\n' "$abis"
   case ",$abis," in
     *,arm64-v8a,*|*,armeabi-v7a,*) ;;
@@ -254,6 +280,15 @@ fi
 command -v "${ADB[0]}" >/dev/null || { say "adb was not found in PATH"; exit 1; }
 say "Waiting for the QEMU guest at ${SERIAL:-the default adb device}"
 "${ADB[@]}" wait-for-device
+GUEST_SDK="$(guest_sdk)"
+case "$GUEST_SDK" in
+  ''|*[!0-9]*) ;;
+  *)
+    if [ "$GUEST_SDK" -lt 30 ]; then
+      say "WARN: guest is Android API $GUEST_SDK. The Android 11 libndk bundle needs API 30 or newer, so ARM apps will not run on this guest."
+    fi
+    ;;
+esac
 say "Requesting adb root and a writable system partition"
 "${ADB[@]}" root
 "${ADB[@]}" wait-for-device
