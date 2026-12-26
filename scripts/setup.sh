@@ -177,58 +177,79 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
     fi
     # Guest side network bootstrap. The daemon used to turn the guest network on
     # through the serial console. A guest with no serial shell (Bliss OS 14) then
-    # never got an IP and adb never connected. This block is added to the image's
-    # boot script, so the guest brings its own network up and no console is needed.
-    SLNET="data/iso-build/slnet-init.sh"
-    cat > "$SLNET" <<'SLNET_EOF'
-# --- StackLinux guest network bootstrap (appended by setup.sh) ---
-# QEMU user networking gives the guest 10.0.2.15 with gateway 10.0.2.2.
-(
-  LOG=/data/local/tmp/stacklinux-net.log
-  mkdir -p /data/local/tmp 2>/dev/null
-  echo "stacklinux-net: start $(date)" >> "$LOG" 2>/dev/null
-  i=0
-  while [ $i -lt 120 ]; do
-    for n in eth0 eth1 eth2 wifi_eth; do
-      [ -e "/sys/class/net/$n" ] || continue
-      ip link set "$n" up >/dev/null 2>&1
-      ip addr replace 10.0.2.15/24 dev "$n" >/dev/null 2>&1
-      ip route replace default via 10.0.2.2 dev "$n" >/dev/null 2>&1
-      ifconfig "$n" up >/dev/null 2>&1
-    done
-    ip rule add pref 100 from all lookup main >/dev/null 2>&1
-    if [ $((i % 10)) -eq 0 ]; then
-      ip addr >> "$LOG" 2>&1
-      getprop service.adb.tcp.port >> "$LOG" 2>&1
-    fi
-    i=$((i + 1))
-    sleep 3
-  done
-) &
-# adbd reads service.adb.tcp.port at start, so set it once and restart it.
-sleep 8
+    # never got an IP and adb never connected. These two files go into the image
+    # so the guest brings its own network up and no console is needed. An init
+    # service runs the loop after Android's network stack is up, because the
+    # stack (netd) drops addresses set any earlier.
+    cat > data/iso-build/stacklinux-net.sh <<'SLNET_SH'
+#!/system/bin/sh
+# StackLinux guest network bootstrap. QEMU user networking gives the guest
+# 10.0.2.15 with gateway 10.0.2.2, and the daemon forwards host port to 5555.
+LOCK=/data/local/tmp/stacklinux-net.pid
+LOG=/data/local/tmp/stacklinux-net.log
+mkdir -p /data/local/tmp 2>/dev/null
+if [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK" 2>/dev/null)" 2>/dev/null; then exit 0; fi
+echo $$ > "$LOCK"
+log() {
+  echo "$(date) SLNET: $*" >> "$LOG" 2>/dev/null
+}
+log "start"
 setprop service.adb.tcp.port 5555 2>/dev/null
-stop adbd 2>/dev/null
-start adbd 2>/dev/null
-SLNET_EOF
-    INIT_SH_PATH=""
-    for path in /system/etc/init.sh /etc/init.sh; do
-      if debugfs -R "stat $path" data/iso-build/system.img 2>&1 | grep -q "Type: regular"; then
-        INIT_SH_PATH="$path"
-        break
+i=0
+while true; do
+  IF=""
+  for c in wifi_eth eth0 eth1 eth2; do
+    [ -e "/sys/class/net/$c" ] && { IF=$c; break; }
+  done
+  if [ -n "$IF" ]; then
+    ip link set "$IF" up 2>/dev/null
+    ifconfig "$IF" up 2>/dev/null
+    ip addr replace 10.0.2.15/24 dev "$IF" 2>/dev/null
+    ip route replace 10.0.2.0/24 dev "$IF" 2>/dev/null
+    ip route replace default via 10.0.2.2 dev "$IF" 2>/dev/null
+    ip rule 2>/dev/null | grep -q 'lookup main' || ip rule add pref 100 from all lookup main 2>/dev/null
+  fi
+  state=$(getprop init.svc.adbd 2>/dev/null)
+  if [ "$state" != "running" ]; then
+    setprop ctl.start adbd 2>/dev/null
+  fi
+  if [ $((i % 12)) -eq 0 ]; then
+    line="SLNET if=$IF adbd=$state ipv4=$(ip -o -4 addr show 2>/dev/null | awk '{print $4}' | tr '\n' ' ')"
+    log "$line"
+    echo "$line" > /dev/console 2>/dev/null
+  fi
+  i=$((i + 1))
+  sleep 5
+done
+SLNET_SH
+    cat > data/iso-build/stacklinux-net.rc <<'SLNET_RC'
+# StackLinux guest network bootstrap (added by setup.sh)
+service stacklinux-net /system/bin/sh /system/etc/stacklinux-net.sh
+    class late_start
+    user root
+    group root
+    oneshot false
+
+on property:sys.boot_completed=1
+    start stacklinux-net
+SLNET_RC
+    ADDED_NET=0
+    if debugfs -R "stat /system/etc" data/iso-build/system.img 2>&1 | grep -q "Type: directory"; then
+      debugfs -w -R "rm /system/etc/stacklinux-net.sh" data/iso-build/system.img >/dev/null 2>&1
+      debugfs -w -R "write data/iso-build/stacklinux-net.sh /system/etc/stacklinux-net.sh" data/iso-build/system.img >/dev/null 2>&1
+      debugfs -w -R "sif /system/etc/stacklinux-net.sh mode 0100755" data/iso-build/system.img >/dev/null 2>&1
+      if debugfs -R "stat /system/etc/init" data/iso-build/system.img 2>&1 | grep -q "Type: directory"; then
+        debugfs -w -R "rm /system/etc/init/stacklinux-net.rc" data/iso-build/system.img >/dev/null 2>&1
+        debugfs -w -R "write data/iso-build/stacklinux-net.rc /system/etc/init/stacklinux-net.rc" data/iso-build/system.img >/dev/null 2>&1
+        ADDED_NET=1
       fi
-    done
-    if [ -n "$INIT_SH_PATH" ]; then
-      echo "Adding the guest network bootstrap to $INIT_SH_PATH"
-      debugfs -R "dump $INIT_SH_PATH data/iso-build/init.sh.orig" data/iso-build/system.img >/dev/null 2>&1
-      cat data/iso-build/init.sh.orig "$SLNET" > data/iso-build/init.sh.new
-      debugfs -w -R "rm $INIT_SH_PATH" data/iso-build/system.img >/dev/null 2>&1
-      debugfs -w -R "write data/iso-build/init.sh.new $INIT_SH_PATH" data/iso-build/system.img >/dev/null 2>&1
-      rm -f data/iso-build/init.sh.orig data/iso-build/init.sh.new
-    else
-      echo "WARNING: no /system/etc/init.sh in the image; the guest network bootstrap was not added."
     fi
-    rm -f "$SLNET"
+    if [ "$ADDED_NET" = "1" ]; then
+      echo "Added the guest network bootstrap to /system/etc (script and init service)"
+    else
+      echo "WARNING: could not add the guest network bootstrap; the guest network will need the console helper."
+    fi
+    rm -f data/iso-build/stacklinux-net.sh data/iso-build/stacklinux-net.rc
     truncate -s 3200M data/system/sysdisk.img
     mkfs.ext4 -q -F -L stacklinux-sys data/system/sysdisk.img
     if [ -s data/iso-build/ramdisk.img ]; then
