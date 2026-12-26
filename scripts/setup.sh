@@ -204,9 +204,14 @@ while true; do
   if [ -n "$IF" ]; then
     ip link set "$IF" up 2>/dev/null
     ifconfig "$IF" up 2>/dev/null
-    ip addr replace 10.0.2.15/24 dev "$IF" 2>/dev/null
-    ip route replace 10.0.2.0/24 dev "$IF" 2>/dev/null
-    ip route replace default via 10.0.2.2 dev "$IF" 2>/dev/null
+    # Android 9 has no iproute2 'ip addr replace', so set the address with
+    # ifconfig first and keep 'ip addr add' as the fallback.
+    if ! ip -o -4 addr show "$IF" 2>/dev/null | grep -q 'inet '; then
+      ifconfig "$IF" 10.0.2.15 netmask 255.255.255.0 up 2>/dev/null
+      ip addr add 10.0.2.15/24 dev "$IF" 2>/dev/null
+    fi
+    ip route add 10.0.2.0/24 dev "$IF" 2>/dev/null
+    ip route add default via 10.0.2.2 dev "$IF" 2>/dev/null
     ip rule 2>/dev/null | grep -q 'lookup main' || ip rule add pref 100 from all lookup main 2>/dev/null
   fi
   state=$(getprop init.svc.adbd 2>/dev/null)

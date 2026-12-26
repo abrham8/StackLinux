@@ -881,21 +881,35 @@ static void boot_flow(Instance* I) {
   // interface that exists so the guest network comes up on any image.
   std::string net_sh =
       "#!/system/bin/sh\n"
+      "LOG=/data/local/tmp/slnet2.log\n"
+      "log(){ echo \"$(date) $*\" >> $LOG 2>/dev/null; }\n"
+      "IF=\"\"\n"
+      "for c in wifi_eth eth0 eth1 eth2; do\n"
+      "  if [ -e /sys/class/net/$c ]; then IF=$c; break; fi\n"
+      "done\n"
+      "log \"start if=$IF\"\n"
+      "if [ -z \"$IF\" ]; then exit 0; fi\n"
+      "ip link set $IF up 2>/dev/null\n"
+      "ifconfig $IF up 2>/dev/null\n"
+      "setprop service.adb.tcp.port 5555 2>/dev/null\n"
+      "n=0\n"
       "while true; do\n"
-      "  IF=\"\"\n"
-      "  for c in eth0 eth1 wifi_eth; do\n"
-      "    if ip link show $c >/dev/null 2>&1; then IF=$c; break; fi\n"
-      "  done\n"
-      "  if [ -z \"$IF\" ]; then\n"
-      "    IF=$(ip -o link 2>/dev/null | awk -F': ' '$2 !~ /lo/ {print $2; exit}')\n"
+      "  ipv4=$(ip -o -4 addr show $IF 2>/dev/null | awk '{print $4}')\n"
+      "  if [ -z \"$ipv4\" ]; then\n"
+      "    ifconfig $IF 10.0.2.15 netmask 255.255.255.0 up >> $LOG 2>&1\n"
+      "    ip addr add 10.0.2.15/24 dev $IF >> $LOG 2>&1\n"
+      "    ipv4=$(ip -o -4 addr show $IF 2>/dev/null | awk '{print $4}')\n"
       "  fi\n"
-      "  if [ -n \"$IF\" ]; then\n"
-      "    ip link set $IF up 2>/dev/null\n"
-      "    ip addr replace 10.0.2.15/24 dev $IF 2>/dev/null\n"
-      "    ip route replace default via 10.0.2.2 dev $IF 2>/dev/null\n"
+      "  ip route add default via 10.0.2.2 dev $IF >> $LOG 2>&1\n"
+      "  ip rule add pref 100 from all lookup main >> $LOG 2>&1\n"
+      "  st=$(getprop init.svc.adbd 2>/dev/null)\n"
+      "  if [ \"$st\" != \"running\" ]; then setprop ctl.start adbd 2>/dev/null; fi\n"
+      "  if [ $((n % 6)) -eq 0 ]; then\n"
+      "    log \"if=$IF ipv4=$ipv4 adbd=$st\"\n"
+      "    echo \"SLNET2 if=$IF ipv4=$ipv4 adbd=$st\" > /dev/console 2>/dev/null\n"
       "  fi\n"
-      "  ip rule add pref 100 from all lookup main 2>/dev/null\n"
-      "  sleep 1\n"
+      "  n=$((n+1))\n"
+      "  sleep 5\n"
       "done\n";
   // A run can skip the console based network helper with SL_SKIP_NET_HELPER=1.
   // The guest image then has to bring its own network up (setup.sh adds a
@@ -951,7 +965,7 @@ static void boot_flow(Instance* I) {
       // Log progress from the serial console so a slow boot is easy to read.
       next_diag = now_ms() + 60000;
       sc.drain((int)std::min<int64_t>(300, remaining_boot_ms()));
-      sc.send_line("echo SL_DIAG_BEGIN; ip -o addr 2>/dev/null | head -5; getprop sys.boot_completed; getprop init.svc.adbd; echo SL_DIAG_END");
+      sc.send_line("echo SL_DIAG_BEGIN; ip -o -4 addr 2>/dev/null | head -3; getprop sys.boot_completed; getprop init.svc.adbd; tail -2 /data/local/tmp/slnet2.log 2>/dev/null; echo SL_DIAG_END");
       std::string diag;
       if (sc.wait_for("SL_DIAG_END",
                       (int)std::min<int64_t>(8000, remaining_boot_ms()), &diag)) {
