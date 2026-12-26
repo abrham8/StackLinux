@@ -45,6 +45,10 @@ if [ ! -x "$SYS/usr/bin/qemu-system-x86_64" ] || [ ! -x "$SYS/usr/bin/Xvfb" ] ||
   fi
 fi
 
+# The bundled base libraries (libssl, libsystemd, ...) must not shadow the
+# host copies: an old libssl breaks the host curl on a newer system.
+bash scripts/prune-toolchain-libs.sh "$SYS" || true
+
 toolchain_qemu="$SYS/usr/bin/qemu-system-x86_64"
 if [ -x "$toolchain_qemu" ] &&
   LD_LIBRARY_PATH="$SYS/usr/lib/x86_64-linux-gnu:$SYS/lib/x86_64-linux-gnu:$SYS/usr/lib:${LD_LIBRARY_PATH:-}" \

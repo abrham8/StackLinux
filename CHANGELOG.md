@@ -3,6 +3,17 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## v0.1.10-beta
+
+- Fixed: the AppImage shipped an old copy of `libssl`, `libsystemd` and other
+  base libraries, and put it in front of the system copies. On Ubuntu 24.04 and
+  newer the app's own download step then failed with
+  "version `OPENSSL_3.2.0' not found", because the host `curl` loaded the old
+  `libssl`. The bundle now keeps only the libraries the host may not have
+  (QEMU and X11 pieces), so host programs use host libraries again.
+- New: a cloud check boots Android inside the released AppImage, so the file
+  people download is tested, not only the tarball.
+
 ## v0.1.9-beta
 
 - New: StackLinux also comes as one AppImage file. Download it, make it
