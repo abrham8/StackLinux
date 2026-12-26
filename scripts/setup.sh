@@ -116,13 +116,15 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
   bash scripts/download-resumable.sh \
     "https://downloads.sourceforge.net/project/android-x86/Release%209.0/android-x86_64-9.0-r2.iso" \
     "$ISO" 965738496 f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e
-  SEVENZ="$(command -v 7z || command -v 7za || true)"
-  if [ -z "$SEVENZ" ]; then
-    for f in "$SYS"/usr/lib/7zip/7z "$SYS"/usr/bin/7z "$SYS"/usr/bin/7za; do
-      [ -x "$f" ] && SEVENZ="$f" && break
-    done
-  fi
-  [ -n "$SEVENZ" ] || { echo "7z not found; install p7zip or use --skip-image with a prepared data/system" >&2; exit 1; }
+  # Some distros ship /usr/bin/7z as a small script that calls a fixed host
+  # path, so an installed tool is not always a working one. Try each one.
+  sevenz_works() { [ -n "${1:-}" ] && [ -x "$1" ] && "$1" i >/dev/null 2>&1; }
+  SEVENZ=""
+  for f in "$SYS/usr/lib/p7zip/7z" "$(command -v 7z || true)" "$(command -v 7za || true)" \
+           "$SYS/usr/lib/7zip/7z" "$SYS/usr/bin/7z" "$SYS/usr/bin/7za"; do
+    if sevenz_works "$f"; then SEVENZ="$f"; break; fi
+  done
+  [ -n "$SEVENZ" ] || { echo "7z not found (or not working); install p7zip-full or use --skip-image with a prepared data/system" >&2; exit 1; }
   mkdir -p data/iso-build
   (cd data/iso-build && "$SEVENZ" x -y -o. "$ROOT/$ISO" kernel initrd.img ramdisk.img system.sfs >/dev/null) || {
     echo "ERROR: 7z could not extract $ISO (tool: $SEVENZ)" >&2
