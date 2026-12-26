@@ -50,11 +50,21 @@ fi
 bash scripts/prune-toolchain-libs.sh "$SYS" || true
 
 toolchain_qemu="$SYS/usr/bin/qemu-system-x86_64"
+qemu_error=""
+if [ -x "$toolchain_qemu" ]; then
+  qemu_error="$(LD_LIBRARY_PATH="$SYS/usr/lib/x86_64-linux-gnu:$SYS/lib/x86_64-linux-gnu:$SYS/usr/lib:${LD_LIBRARY_PATH:-}" \
+    "$toolchain_qemu" --version 2>&1 >/dev/null || true)"
+fi
 if [ -x "$toolchain_qemu" ] &&
   LD_LIBRARY_PATH="$SYS/usr/lib/x86_64-linux-gnu:$SYS/lib/x86_64-linux-gnu:$SYS/usr/lib:${LD_LIBRARY_PATH:-}" \
     "$toolchain_qemu" --version >/dev/null 2>&1; then
   printf 'Using toolchain QEMU: %s\n' "$toolchain_qemu"
 else
+  if [ -n "$qemu_error" ]; then
+    printf 'Bundled QEMU does not start on this host:\n%s\n' "$qemu_error" >&2
+    printf 'Missing libraries the bundle must carry:\n' >&2
+    ldd "$toolchain_qemu" 2>&1 | sed -n 's/^[[:space:]]*\([^ ]*\) => not found/  \1/p' >&2 || true
+  fi
   system_qemu="$(command -v qemu-system-x86_64 || true)"
   if [ -n "$system_qemu" ] && "$system_qemu" --version >/dev/null 2>&1; then
     mkdir -p "$SYS/usr/bin"
