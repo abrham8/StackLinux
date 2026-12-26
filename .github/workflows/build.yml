@@ -64,6 +64,9 @@ jobs:
       - name: Log collection dry run
         run: bash scripts/test-collect-logs.sh --dry-run
 
+      - name: Guest screen capture dry run
+        run: bash scripts/test-qmp-screendump.sh --dry-run
+
       - name: Script smoke tests
         run: bash scripts/smoke-test.sh
 

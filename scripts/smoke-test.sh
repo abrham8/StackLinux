@@ -53,6 +53,14 @@ fi
   fail "collect logs dry-run output"
 pass "test-collect-logs --dry-run"
 
+if ! screen_output="$(bash "$ROOT/scripts/test-qmp-screendump.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$screen_output" >&2
+  fail "guest screen capture dry-run"
+fi
+[[ "$screen_output" == *"PASS: qmp screendump saved a picture and reported a missing socket"* ]] ||
+  fail "guest screen capture dry-run output"
+pass "test-qmp-screendump --dry-run"
+
 if ! dry_output="$(bash "$ROOT/scripts/install.sh" --dry-run 2>&1)"; then
   fail "install dry-run"
 fi
