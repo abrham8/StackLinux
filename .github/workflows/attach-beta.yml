@@ -1,0 +1,49 @@
+name: Attach beta tarball
+
+# Builds the beta tarball on a clean cloud machine and uploads it to an
+# existing release, so a release can be filled without the laptop.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the tarball to
+        default: "v0.1.10-beta"
+
+permissions:
+  contents: write
+
+jobs:
+  tarball:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl python3 \
+            libx11-dev libxext-dev libxft-dev libfontconfig1-dev
+
+      - name: Pack the beta tarball
+        run: bash scripts/package-beta.sh
+
+      - name: Run the package self test
+        run: |
+          set -euo pipefail
+          mkdir -p run
+          tar xzf dist/stacklinux-beta-*.tar.gz -C run
+          cd run/stacklinux-beta
+          bash scripts/smoke-test.sh
+
+      - name: Upload the tarball to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l dist/*.tar.gz
+          sha256sum dist/*.tar.gz
+          gh release upload "${{ inputs.tag }}" dist/stacklinux-beta-*.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --clobber
