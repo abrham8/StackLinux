@@ -21,6 +21,7 @@ set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 README="$ROOT/README.md"
+CHANGELOG="$ROOT/CHANGELOG.md"
 REPO="${SL_REPO:-abrham8/StackLinux}"
 TAG=""
 DRY_RUN=0
@@ -92,6 +93,15 @@ if [ -n "$readme_version" ] && [ -n "$readme_tag" ]; then
     pass "README version $readme_version matches tag $readme_tag"
   else
     fail "README version $readme_version does not match tag $readme_tag"
+  fi
+fi
+if [ -n "$readme_tag" ]; then
+  if [ ! -f "$CHANGELOG" ]; then
+    fail "CHANGELOG.md not found at $CHANGELOG"
+  elif grep -q "^## $readme_tag\$" "$CHANGELOG"; then
+    pass "CHANGELOG.md has a section for $readme_tag"
+  else
+    fail "CHANGELOG.md has no section for $readme_tag"
   fi
 fi
 if [ "$DRY_RUN" -eq 1 ]; then
