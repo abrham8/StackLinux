@@ -9,7 +9,10 @@ on:
 
 jobs:
   appimage:
-    runs-on: ubuntu-latest
+    # Build on the oldest runner we support, not the newest. The AppImage must
+    # run on normal machines: binaries built on ubuntu-latest need glibc 2.38,
+    # which Debian 12 and Ubuntu 22.04 do not have.
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
