@@ -3,6 +3,15 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## Unreleased
+
+- Fixed: the daemon gave the guest console prompt only ten minutes, so a newer
+  Android image (Bliss OS 14, Android 11) failed on a slow machine with no KVM
+  before it finished booting. It now waits as long as the boot limit allows,
+  logs the bytes it has seen each minute, and records the last console output
+  when it gives up, so a stuck boot is easy to read. A user shell prompt
+  (`console:/ $`) is accepted too.
+
 ## v0.1.10-beta
 
 - Fixed: the AppImage shipped an old copy of `libssl`, `libsystemd` and other
