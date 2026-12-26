@@ -897,7 +897,15 @@ static void boot_flow(Instance* I) {
       "  ip rule add pref 100 from all lookup main 2>/dev/null\n"
       "  sleep 1\n"
       "done\n";
-  if (shell_ok) {
+  // A run can skip the console based network helper with SL_SKIP_NET_HELPER=1.
+  // The guest image then has to bring its own network up (setup.sh adds a
+  // bootstrap to /system/etc/init.sh). This is how a guest with no serial
+  // shell is tested, and how the image-side bootstrap is proven.
+  bool skip_net_helper = false;
+  if (const char* v = getenv("SL_SKIP_NET_HELPER")) skip_net_helper = (std::string(v) == "1");
+  if (skip_net_helper) {
+    logmsg("[" + I->id + "] net helper skipped (SL_SKIP_NET_HELPER=1); the guest image must bring its network up");
+  } else if (shell_ok) {
     sc.send_line("echo " + base64_encode(net_sh) + " | base64 -d > /data/local/tmp/slnet.sh; chmod 755 /data/local/tmp/slnet.sh");
     sc.drain((int)std::min<int64_t>(700, remaining_boot_ms()));
     sc.send_line("setsid sh /data/local/tmp/slnet.sh </dev/null >/dev/null 2>&1 & setprop service.adb.tcp.port 5555; setprop ctl.restart adbd; echo SL_ADB_SETUP_DONE");

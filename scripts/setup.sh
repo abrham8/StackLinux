@@ -175,6 +175,60 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
     else
               echo "WARNING: build.prop not found at /build.prop or /system/build.prop; skipping graphics and adb patch."
     fi
+    # Guest side network bootstrap. The daemon used to turn the guest network on
+    # through the serial console. A guest with no serial shell (Bliss OS 14) then
+    # never got an IP and adb never connected. This block is added to the image's
+    # boot script, so the guest brings its own network up and no console is needed.
+    SLNET="data/iso-build/slnet-init.sh"
+    cat > "$SLNET" <<'SLNET_EOF'
+# --- StackLinux guest network bootstrap (appended by setup.sh) ---
+# QEMU user networking gives the guest 10.0.2.15 with gateway 10.0.2.2.
+(
+  LOG=/data/local/tmp/stacklinux-net.log
+  mkdir -p /data/local/tmp 2>/dev/null
+  echo "stacklinux-net: start $(date)" >> "$LOG" 2>/dev/null
+  i=0
+  while [ $i -lt 120 ]; do
+    for n in eth0 eth1 eth2 wifi_eth; do
+      [ -e "/sys/class/net/$n" ] || continue
+      ip link set "$n" up >/dev/null 2>&1
+      ip addr replace 10.0.2.15/24 dev "$n" >/dev/null 2>&1
+      ip route replace default via 10.0.2.2 dev "$n" >/dev/null 2>&1
+      ifconfig "$n" up >/dev/null 2>&1
+    done
+    ip rule add pref 100 from all lookup main >/dev/null 2>&1
+    if [ $((i % 10)) -eq 0 ]; then
+      ip addr >> "$LOG" 2>&1
+      getprop service.adb.tcp.port >> "$LOG" 2>&1
+    fi
+    i=$((i + 1))
+    sleep 3
+  done
+) &
+# adbd reads service.adb.tcp.port at start, so set it once and restart it.
+sleep 8
+setprop service.adb.tcp.port 5555 2>/dev/null
+stop adbd 2>/dev/null
+start adbd 2>/dev/null
+SLNET_EOF
+    INIT_SH_PATH=""
+    for path in /system/etc/init.sh /etc/init.sh; do
+      if debugfs -R "stat $path" data/iso-build/system.img 2>&1 | grep -q "Type: regular"; then
+        INIT_SH_PATH="$path"
+        break
+      fi
+    done
+    if [ -n "$INIT_SH_PATH" ]; then
+      echo "Adding the guest network bootstrap to $INIT_SH_PATH"
+      debugfs -R "dump $INIT_SH_PATH data/iso-build/init.sh.orig" data/iso-build/system.img >/dev/null 2>&1
+      cat data/iso-build/init.sh.orig "$SLNET" > data/iso-build/init.sh.new
+      debugfs -w -R "rm $INIT_SH_PATH" data/iso-build/system.img >/dev/null 2>&1
+      debugfs -w -R "write data/iso-build/init.sh.new $INIT_SH_PATH" data/iso-build/system.img >/dev/null 2>&1
+      rm -f data/iso-build/init.sh.orig data/iso-build/init.sh.new
+    else
+      echo "WARNING: no /system/etc/init.sh in the image; the guest network bootstrap was not added."
+    fi
+    rm -f "$SLNET"
     truncate -s 3200M data/system/sysdisk.img
     mkfs.ext4 -q -F -L stacklinux-sys data/system/sysdisk.img
     if [ -s data/iso-build/ramdisk.img ]; then

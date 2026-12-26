@@ -33,6 +33,9 @@ on:
       mem_mb:
         description: Guest memory in MB (empty = 3072)
         default: ""
+      skip_net_helper:
+        description: Skip the console network helper (1 = let the guest image set its own network up)
+        default: ""
 
 jobs:
   boot:
@@ -78,6 +81,7 @@ jobs:
           EXTRA_APPEND: ${{ inputs.extra_append }}
           CPUS: ${{ inputs.cpus }}
           MEM_MB: ${{ inputs.mem_mb }}
+          SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
         run: |
           set -u
           export SL_HOME="$PWD/data"
@@ -96,6 +100,9 @@ jobs:
           fi
           # Optional extra guest kernel parameters, for a diagnosis run.
           export SL_EXTRA_APPEND="${EXTRA_APPEND:-}"
+          # Prove the image side network bootstrap when this is 1: the daemon then
+          # does not configure the guest network through the console.
+          if [ "${SKIP_NET_HELPER:-}" = "1" ]; then export SL_SKIP_NET_HELPER=1; fi
           # bin/stacklinuxd is a shell wrapper. The git copy may have lost its
           # executable bit, so start it through bash.
           (STACKLINUXD_BIN="$PWD/build/stacklinuxd" nohup bash bin/stacklinuxd --port 19400 --home "$SL_HOME" >> logs/daemon.out 2>&1 &)
