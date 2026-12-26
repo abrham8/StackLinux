@@ -662,6 +662,14 @@ static void boot_flow(Instance* I) {
                        "console=ttyS0 androidboot.console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm "
                        "androidboot.selinux=permissive "
                        "vga=788 " + std::to_string(I->width) + "x" + std::to_string(I->height);
+  // Extra guest kernel parameters for a diagnosis run: SL_EXTRA_APPEND="loglevel=8".
+  if (const char* extra = getenv("SL_EXTRA_APPEND")) {
+    if (*extra) {
+      append += " ";
+      append += extra;
+      logmsg(std::string("[") + I->id + "] extra kernel parameters: " + extra);
+    }
+  }
   std::vector<std::string> argv{qemu_bin(), "-name", "stacklinux-" + I->id, "-L", g_sys + "/usr/share/qemu"};
   const std::string qemu_log = rd + "/qemu.log";
   rotate_log_file(qemu_log);
@@ -798,6 +806,12 @@ static void boot_flow(Instance* I) {
     const std::string serial_log = rd + "/serial.log";
     rotate_log_file(serial_log);
     int64_t shell_wait_ms = std::min<int64_t>(remaining_boot_ms(), 1800000);
+    // A guest that never prints a console prompt (Bliss OS 14) only wastes the
+    // boot window here, so let a run set a shorter limit with SL_CONSOLE_WAIT_MS.
+    if (const char* v = getenv("SL_CONSOLE_WAIT_MS")) {
+      long long n = atoll(v);
+      if (n > 0) shell_wait_ms = std::min<int64_t>(shell_wait_ms, n);
+    }
     logmsg("[" + I->id + "] waiting for the guest console prompt (up to " +
            std::to_string(shell_wait_ms / 60000) + " min)");
     shell_ok = serial_wait(sc, "console:/ #", (int)shell_wait_ms, I->running,

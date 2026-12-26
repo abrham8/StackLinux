@@ -165,10 +165,15 @@ if [ "$SKIP_IMAGE" = 0 ] && { [ ! -f data/system/kernel ] || [ ! -f data/system/
       echo "Patching build.prop at $BUILD_PROP_PATH"
       debugfs -R "dump $BUILD_PROP_PATH data/iso-build/build.prop" data/iso-build/system.img >/dev/null 2>&1
       printf '\n# StackLinux software graphics profile\nro.kernel.qemu=1\nqemu.gles=2\n' >> data/iso-build/build.prop
+      # Some images (Bliss OS 14, Android 11) do not print a shell prompt on the
+      # serial console, and the console is how the daemon used to turn on adb
+      # over TCP. Ask for adb on port 5555 in build.prop instead, so the guest
+      # brings it up by itself and no console is needed.
+      printf '# StackLinux adb over TCP (no console prompt needed)\npersist.adb.tcp.port=5555\nservice.adb.tcp.port=5555\npersist.service.adb.enable=1\nro.adb.secure=0\nro.debuggable=1\n' >> data/iso-build/build.prop
       debugfs -w -R "rm $BUILD_PROP_PATH" data/iso-build/system.img >/dev/null 2>&1
       debugfs -w -R "write data/iso-build/build.prop $BUILD_PROP_PATH" data/iso-build/system.img >/dev/null 2>&1
     else
-      echo "WARNING: build.prop not found at /build.prop or /system/build.prop; skipping graphics patch."
+              echo "WARNING: build.prop not found at /build.prop or /system/build.prop; skipping graphics and adb patch."
     fi
     truncate -s 3200M data/system/sysdisk.img
     mkfs.ext4 -q -F -L stacklinux-sys data/system/sysdisk.img
