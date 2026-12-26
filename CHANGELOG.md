@@ -3,14 +3,23 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
-## Unreleased
+## v0.1.9-beta
 
+- New: StackLinux also comes as one AppImage file. Download it, make it
+  executable and run it. It holds QEMU, Xvfb and the X11 helpers, unpacks
+  itself into `~/.local/share/stacklinux/appimage/` on the first run, and starts
+  the launcher. The Android image (about 920 MB) is still a separate download.
+  Without FUSE, run it with `--appimage-extract-and-run`.
 - Fixed: the launcher looked for the viewer only in `build/`, so "open the
   game window" did nothing after `install.sh`, which put the viewer in `bin/`.
   It now finds the viewer in both places, and in the folder of the running app.
-- Fixed: `install.sh` now builds the viewer into `build/` and keeps a copy in
+- Fixed: `install.sh` builds the viewer into `build/` and keeps a copy in
   `bin/`, so every script finds it.
-- Fixed: the AppImage workflow packed before building, so it always failed.
+- Fixed: the toolchain download always used Ubuntu 24.04 packages, which will
+  not start on Ubuntu 22.04. It now takes the packages of the Ubuntu release it
+  runs on.
+- Fixed: the AppImage build now bundles every library QEMU and Xvfb need, and
+  builds on Ubuntu 22.04, so the file runs on Debian 12 and newer.
 
 ## v0.1.8-beta
 
