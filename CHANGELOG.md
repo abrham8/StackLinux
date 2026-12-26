@@ -19,6 +19,10 @@ Every release here is a beta. Download the newest beta tarball from the
 - Changed: the GitHub workflows use `actions/checkout@v5` and
   `actions/upload-artifact@v5`, so CI no longer warns that Node.js 20 is
 deprecated.
+- Fixed: `install-libndk.sh --verify` now reads the guest Android version and
+  fails with exit code 3 on Android 9 (API 29), because the Android 11 libndk
+  bundle needs API 30 or newer and ARM apps such as Roblox will not run there.
+  The installer prints the same warning before it changes a guest.
 
 ## v0.1.9-beta
 

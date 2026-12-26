@@ -490,6 +490,10 @@ which handles the mounted-image path. Verify with `--verify` once its guest
 is reachable using adb. `--dry-run` prints the selected bundle URL and planned
 operations without downloading or changing a guest.
 
+The installer and `--verify` also read the guest Android version. The Android 11
+libndk bundle needs API 30 or newer, so `--verify` exits with code 3 on the
+Android 9 image, and an install on an older guest prints a warning first.
+
 The optional [Slappy826/libndk-fixer](https://github.com/Slappy826/libndk-fixer)
 is a Roblox-specific workaround, not a general stability patch, and is not
 bundled or automatically installed. Its upstream manual instructions are to
