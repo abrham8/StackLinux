@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install host packages
         run: |
@@ -31,7 +31,7 @@ jobs:
         run: bash scripts/package-beta.sh --no-build
 
       - name: Upload beta tarball
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: stacklinux-beta
           path: dist/stacklinux-beta-*.tar.gz

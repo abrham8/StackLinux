@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install host packages
         run: |
@@ -46,7 +46,7 @@ jobs:
           "$APPIMAGE" --appimage-extract-and-run shell bash scripts/smoke-test.sh
 
       - name: Upload the AppImage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: stacklinux-appimage
           path: dist/StackLinux-*-x86_64.AppImage
