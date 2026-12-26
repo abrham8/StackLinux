@@ -1,0 +1,76 @@
+name: AppImage check
+
+# Downloads the AppImage that is on the release page and boots Android inside
+# it on a clean cloud machine. This tests the file people download, including
+# the QEMU and Xvfb that travel inside it, without any host packages.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag that carries the AppImage
+        default: "v0.1.9-beta"
+      boot_minutes:
+        description: Minutes to wait for Android to boot
+        default: "60"
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Download the AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "${{ inputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'StackLinux-*.AppImage' \
+            --dir dl
+          ls -l dl
+          sha256sum dl/*.AppImage
+          chmod +x dl/*.AppImage
+
+      - name: Unpack once and start the virtual display
+        run: |
+          set -euo pipefail
+          export STACKLINUX_APPIMAGE_DIR="$PWD/appdata"
+          APP="$(ls dl/*.AppImage | head -1)"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          # First run unpacks the payload; ask for the host report to force it.
+          "$APP" --appimage-extract-and-run host-check || true
+          test -f "$STACKLINUX_APPIMAGE_DIR/.ready" || { echo "the AppImage did not unpack"; exit 1; }
+          ls "$STACKLINUX_APPIMAGE_DIR" | head
+          # System Xvfb: the runner blocks user namespaces.
+          (Xvfb :99 -screen 0 1280x900x24 -nolisten tcp > "$STACKLINUX_APPIMAGE_DIR/logs/xvfb-system.log" 2>&1 &)
+          sleep 3
+          test -S /tmp/.X11-unix/X99 || { echo "no X display on :99"; exit 1; }
+
+      - name: Boot Android inside the AppImage
+        env:
+          DISPLAY: ":99"
+          STACKLINUX_APPIMAGE_DIR: ${{ github.workspace }}/appdata
+        run: |
+          set -uo pipefail
+          "$APP" --appimage-extract-and-run shell bash scripts/verify-beta.sh \
+            --wait "${{ inputs.boot_minutes }}" --cpus 4 --mem 4096
+
+      - name: Stop the instance
+        if: always()
+        env:
+          STACKLINUX_APPIMAGE_DIR: ${{ github.workspace }}/appdata
+        run: |
+          curl -fsS -m 20 -X POST http://127.0.0.1:19400/api/instances/beta/stop || true
+          curl -fsS -m 10 http://127.0.0.1:19400/api/status | head -c 2000 || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appimage-check-logs
+          path: |
+            appdata/logs/
+            appdata/data/instances/**/*.log
+          if-no-files-found: warn
