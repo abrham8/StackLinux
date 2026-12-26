@@ -422,6 +422,14 @@ docker run -d --name redroid --privileged \
 - **Boot times out before ADB is available.** The instance changes to `error`
   with a `boot_error` message. The overall boot deadline defaults to 30 minutes;
   set `SL_BOOT_TIMEOUT_MS` (milliseconds) when starting the daemon to change it.
+- **ADB does not connect and the guest shows no shell prompt.** Some images
+  (Bliss OS 14) write logs on the serial line but never give a prompt, so the
+  daemon can not set the guest network up that way. `scripts/setup.sh` adds a
+  small network bootstrap to the image itself (`/system/etc/init.sh`). It sets
+  `10.0.2.15/24`, the default route through `10.0.2.2` and adb on port 5555, and
+  it writes `/data/local/tmp/stacklinux-net.log` in the guest. Test that path on
+  an image that does boot with `SL_SKIP_NET_HELPER=1` (Boot check input
+  `skip_net_helper=1`); the daemon then keeps its hands off the guest network.
 - **The own-window request returns "viewer executable not found".** The daemon
   looks for `bin/stacklinux-viewer` first, then `build/stacklinux-viewer`. Run
   `make -C viewer` or `bash scripts/install.sh`.
