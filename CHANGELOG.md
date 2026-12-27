@@ -5,6 +5,19 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: `scripts/install-houdini.sh` kept the image's own
+  `/system/fake-libs{,64}/libart.so` stubs. Those belong to the image's other
+  native bridge, and Houdini then refused to start
+  (`Initialize library... failed(0x00010002)`), so every ARM library was refused
+  by the linker. The installer now writes Houdini's own stubs and says what it
+  replaced.
+- Fixed: Houdini wants an ARM `/proc/cpuinfo`, and an app process cannot
+  bind-mount it (no permission). The installer now writes
+  `/system/bin/stacklinux-houdini-cpuinfo` and the Houdini boot service runs it
+  as root, before the Android apps start.
+- Added: the boot check saves the guest Houdini folders, the `/proc/cpuinfo`
+  that processes see, the `fake-libs` sizes and `logs/app-houdini-log.txt`, so a
+  refused ARM library comes with the reason Houdini gave.
 - Fixed: the app step killed the live `logcat` before it launched the app, so a
   crash on start left no trace. The live log stays on through the launch now.
 - Fixed: the app step launches the app with its resolved entry activity
