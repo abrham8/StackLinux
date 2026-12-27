@@ -264,6 +264,24 @@ jobs:
           adb connect "$SERIAL" >/dev/null 2>&1 || true
           adb -s "$SERIAL" wait-for-device || true
 
+          # The guest framework can restart on a slow machine. Wait until the
+          # package service answers before an install, otherwise adb only says
+          # "Can't find service: package" and the run tells us nothing.
+          echo "--- host memory"
+          free -m || true
+          echo "--- waiting for the guest package service"
+          UP=no
+          for i in $(seq 1 36); do
+            SVC="$(adb -s "$SERIAL" shell service check package 2>/dev/null | tr -d '\r')"
+            BOOT="$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            echo "try $i: service=$SVC boot_completed=$BOOT"
+            if echo "$SVC" | grep -q 'found'; then UP=yes; break; fi
+            sleep 5
+          done
+          echo "framework_up=$UP" | tee logs/app-framework.txt
+          adb -s "$SERIAL" shell cat /proc/meminfo 2>/dev/null | head -5 | tee logs/app-meminfo-before.txt || true
+          adb -s "$SERIAL" shell dmesg 2>/dev/null | grep -iE 'oom|out of memory|watchdog|killed process' | tail -20 > logs/app-dmesg-before.txt || true
+
           mkdir -p app
           echo "downloading ${{ inputs.apk_url }}"
           if ! curl -fSL --retry 3 --retry-all-errors -o app/download "${{ inputs.apk_url }}"; then
@@ -284,9 +302,19 @@ jobs:
           else
             # adb only installs a file whose name ends in .apk
             cp app/download app/app.apk
-            adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee logs/app-install.txt || true
+            for i in 1 2 3; do
+              echo "install try $i"
+              adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee logs/app-install.txt || true
+              if grep -qi '^Success' logs/app-install.txt; then break; fi
+              SVC="$(adb -s "$SERIAL" shell service check package 2>/dev/null | tr -d '\r')"
+              echo "package service after try $i: $SVC"
+              sleep 20
+            done
           fi
           cat logs/app-install.txt || true
+          adb -s "$SERIAL" shell cat /proc/meminfo 2>/dev/null | head -5 > logs/app-meminfo-after.txt || true
+          adb -s "$SERIAL" shell dmesg 2>/dev/null | grep -iE 'oom|out of memory|watchdog|killed process' | tail -20 > logs/app-dmesg-after.txt || true
+          adb -s "$SERIAL" shell logcat -d -b crash 2>/dev/null | head -40 > logs/app-crash-buffer.txt || true
 
           PKG="${{ inputs.apk_package }}"
           if [ -z "$PKG" ]; then
@@ -309,7 +337,10 @@ jobs:
           adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash" | tail -60 > logs/app-logcat.txt || true
           cat logs/app-logcat.txt || true
           if [ ! -s logs/app-pid.txt ]; then
+            adb -s "$SERIAL" shell logcat -d 2>/dev/null | tail -200 > logs/app-logcat-all.txt || true
+            adb -s "$SERIAL" shell dmesg 2>/dev/null | tail -60 > logs/app-dmesg.txt || true
             echo "the app is not running after 30 s; see logs/app-logcat.txt"
+            grep -iE 'watchdog|system_server|Fatal signal|lowmemorykiller' logs/app-logcat-all.txt | tail -20 || true
             exit 1
           fi
           echo "the app is running"
