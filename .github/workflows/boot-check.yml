@@ -48,6 +48,9 @@ on:
       skip_net_helper:
         description: Skip the console network helper (1 = let the guest image set its own network up)
         default: ""
+      app_wait_minutes:
+        description: Minutes to let the app draw before the screenshot (0 = 0)
+        default: "0"
 
 jobs:
   boot:
@@ -284,7 +287,9 @@ jobs:
       # output, the process id, the logcat and a picture of the guest screen.
       - name: Install and launch an app (optional)
         if: inputs.apk_url != ''
-        timeout-minutes: 30
+        timeout-minutes: 40
+        env:
+          STACKLINUX_APP_WAIT_MINUTES: ${{ inputs.app_wait_minutes }}
         run: |
           set -u
           export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
@@ -443,14 +448,20 @@ jobs:
           grep -i "${PKG}" logs/app-ps.txt | tee -a logs/app-launch.txt || true
           adb -s "$SERIAL" shell dumpsys activity activities > logs/app-activity.txt 2>/dev/null || true
           # The cloud runner has no GPU, so the first frame can take a while and
-          # screencap can come back all black. Take up to 4 shots, 15 s apart,
-          # and keep the one with the most brightness.
+          # screencap can come back all black. Wait as long as the dispatch asks,
+          # then take up to 8 shots 20 s apart and keep the brightest one.
+          WAIT_MIN="${STACKLINUX_APP_WAIT_MINUTES:-0}"
+          case "$WAIT_MIN" in ''|*[!0-9]*) WAIT_MIN=0 ;; esac
+          if [ "$WAIT_MIN" -gt 0 ]; then
+            echo "waiting $WAIT_MIN min for the app to draw"
+            sleep $((WAIT_MIN * 60))
+          fi
           BEST=0
-          for shot in 1 2 3 4; do
-            sleep 15
+          for shot in 1 2 3 4 5 6 7 8; do
+            sleep 20
             if adb -s "$SERIAL" exec-out screencap -p > "logs/app-screen-${shot}.png" 2>/dev/null && [ -s "logs/app-screen-${shot}.png" ]; then
               MEAN="$(convert "logs/app-screen-${shot}.png" -colorspace Gray -format '%[fx:mean]' info: 2>/dev/null || echo 0)"
-              echo "app screen shot $shot mean brightness: $MEAN"
+              echo "app screen shot $shot mean brightness: $MEAN" | tee -a logs/app-screen.txt
               if awk -v a="$MEAN" -v b="$BEST" 'BEGIN{exit !(a>b)}'; then
                 BEST="$MEAN"
                 cp "logs/app-screen-${shot}.png" logs/app-screen.png
@@ -460,6 +471,7 @@ jobs:
             fi
           done
           echo "best app screen brightness: $BEST"
+          # A lit screen means the app drew, so stop early next time.
           adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
           cat logs/app-logcat.txt || true
           # Houdini says why it does or does not start in these lines.
