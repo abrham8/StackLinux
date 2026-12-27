@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Latest cloud test (2026-12-27)
 
-Boot check runs 38 to 45 on a clean cloud runner with no KVM and no GPU:
+Boot check runs 38 to 47 on a clean cloud runner with no KVM and no GPU:
 
 | Check | Result |
 |---|---|
@@ -17,7 +17,7 @@ Boot check runs 38 to 45 on a clean cloud runner with no KVM and no GPU:
 | Houdini mapped in the guest | `native.bridge=libhoudini.so`, `abilist64=x86_64,arm64-v8a` |
 | ARM app install and launch | pass, Termux arm64 ran (pid alive, activity RESUMED) |
 | App screen draws | pass since run 39; run 40 shot is lit (mean 0.53, run 38 was black) |
-| Termux first run setup | still open: the guest's own download is too slow (56 KB after 25 min in run 42), so the boot check pushes the prefix from the host instead. Run 43 failed on the guest toybox `tar` (no gzip), run 44 got the plain tar across in 22 s but the inline `run-as ... sh -c` was re-split by the device shell, so nothing was extracted |
+| Termux first run setup | close: the guest's own download is too slow, so the boot check pushes the prefix from the host. Run 47 got the 104 MB tar across and the files landed (120 MB on disk, `bin/bash` present), but the guest `tar` exits 2 on the refused `chown` of every entry, so the link step never ran and `bin/sh` was missing |
 
 Run 40 failed in the app step only because a full `logcat -d` dump is very slow
 here and the step hit its 40 minute limit. Commit 98c2fd9 bounds every dump with
@@ -49,7 +49,25 @@ as the shell user, where it could not write the app's prefix. Commit 9d3e90d
 pushes one script instead (`/data/local/tmp/unpack-prefix.sh`) and runs it as
 the app user, keeps only real files and folders in the tar, and makes the 1218
 links inside the guest with `ln -s` from a pushed list, because the guest toybox
-tar may not create links. Run 45 tests that.
+tar may not create links. Run 45 tested that.
+
+Run 45 showed the prefix at 18 MB with `can't link './bin/unshare' ->
+'./bin/unshare'` and a missing links list: the tar walked each listed folder
+again, and the paths were pushed to the wrong names. Commit b8bf320 added
+`--no-recursion` and pushed every file to its exact name; commit 519ef94 moved
+the 55 minute app step into `scripts/ci/app-check.sh`, because GitHub refused
+the workflow with "Exceeded max expression length 21000".
+
+Run 47 (main 519ef94) passed every step and proved the rest of the path: Termux
+arm64 installed and stayed up (pid alive, `mResumedActivity com.termux`), the
+screen is lit (mean 0.50), and the own-window check opened Settings in its own
+desktop window again. The prefix files landed (120 MB, `bin/bash` there), but the
+guest `tar` exits 2 after one refused `chown` per entry, and the unpack script
+stopped on that code before the `ln -s` loop. So `bin/sh` was missing and
+Termux failed with `exec(".../usr/bin/login"): No such file or directory`, then
+the ARM proof with `library "libreadline.so.8" not found`. The fix ignores the
+tar exit code, tries `--no-same-owner` first, counts the unpacked files, and
+requires `bin/sh` (a link) before it prints `PREFIX_READY`. Run 48 tests that.
 
 ## Where things stand (beta)
 
