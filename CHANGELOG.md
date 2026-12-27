@@ -5,6 +5,13 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the app step killed the live `logcat` before it launched the app, so a
+  crash on start left no trace. The live log stays on through the launch now.
+- Fixed: the app step launches the app with its resolved entry activity
+  (`am start -W`) instead of only `monkey`, polls for the process for 60 s,
+  retries the launch once, saves `ps -A`, the full activity dump and
+  `app-logcat-all.txt`. When the app runs it saves its Houdini maps in
+  `app-arm-proof.txt`.
 - Fixed: the app step now marks the guest as set up, stops the setup apps and
   waits for the guest load to drop before it installs. A fresh data image was
   still busy and the kernel watchdog hit `system_server` under the install.
