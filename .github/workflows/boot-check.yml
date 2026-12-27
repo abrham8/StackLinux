@@ -393,6 +393,20 @@ jobs:
             echo "no process after launch try $try" >> logs/app-launch.txt
           done
           echo "pid: $(cat logs/app-pid.txt)"
+          # Why an ARM library can be refused: record the guest's ABI view.
+          adb -s "$SERIAL" shell "getprop | grep -iE 'isa|native.bridge|abilist'" > logs/app-abi.txt 2>/dev/null || true
+          adb -s "$SERIAL" shell dumpsys package "$PKG" 2>/dev/null | grep -iE 'primaryCpuAbi|secondaryCpuAbi|codePath|legacyNativeLibraryDir|nativeLibraryDir' >> logs/app-abi.txt || true
+          adb -s "$SERIAL" shell ls -l "/data/app/$(adb -s "$SERIAL" shell pm path "$PKG" 2>/dev/null | tr -d '\r' | sed -n 's#package:\(.*\)/base.apk#\1#p')/lib" >> logs/app-abi.txt 2>/dev/null || true
+          cat logs/app-abi.txt || true
+          # A pid that dies seconds later is not a running app.
+          if [ -s logs/app-pid.txt ]; then
+            for i in 1 2 3 4; do
+              sleep 3
+              NOW="$(adb -s "$SERIAL" shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
+              echo "alive check $i: ${NOW:-none}" | tee -a logs/app-launch.txt
+              if [ -z "$NOW" ]; then break; fi
+            done
+          fi
           adb -s "$SERIAL" shell ps -A 2>/dev/null > logs/app-ps.txt || true
           grep -i "${PKG}" logs/app-ps.txt | tee -a logs/app-launch.txt || true
           adb -s "$SERIAL" shell dumpsys activity activities > logs/app-activity.txt 2>/dev/null || true
@@ -407,11 +421,14 @@ jobs:
             echo "=== $t ===" >> logs/app-tombstones.txt
             adb -s "$SERIAL" shell cat "/data/tombstones/$t" >> logs/app-tombstones.txt 2>/dev/null || true
           done
-          if [ ! -s logs/app-pid.txt ]; then
+          grep -q "$PKG" logs/app-ps.txt 2>/dev/null && APP_UP=yes || APP_UP=no
+          if [ ! -s logs/app-pid.txt ] || [ "$APP_UP" = no ]; then
             tail -300 logs/app-live-logcat.txt > logs/app-logcat-all.txt 2>/dev/null || true
             adb -s "$SERIAL" shell dmesg 2>/dev/null | tail -60 > logs/app-dmesg.txt || true
             echo "the app is not running after the launch tries; see logs/app-logcat-all.txt"
             grep -iE 'watchdog|system_server|Fatal signal|lowmemorykiller' logs/app-logcat-all.txt | tail -20 || true
+            grep -iE 'FATAL EXCEPTION|UnsatisfiedLinkError|has died' logs/app-logcat-all.txt | tail -20 || true
+            grep -iE 'FATAL EXCEPTION|UnsatisfiedLinkError|has died' logs/app-logcat-full.txt 2>/dev/null | tail -20 || true
             exit 1
           fi
           echo "the app is running" | tee -a logs/app-launch.txt
