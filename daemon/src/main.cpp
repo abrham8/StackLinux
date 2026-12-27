@@ -1650,14 +1650,14 @@ static void display_flow(Instance* I) {
         stream_mode = "software";
       }
       int restart_attempts = 0;
-      while (r != 2 && I->running && I->display_on && restart_attempts < 3) {
+      while (r != 2 && I->running && I->display_on && restart_attempts < 2) {
         if (healthy_ms >= 30000) restart_attempts = 0;
         const int delay_s = 1 << restart_attempts;
         ++restart_attempts;
         set_display_error(I, why);
         count_display_restart(I);
         logmsg("[" + I->id + "] display stream failed: " + why + "; restarting (" +
-               std::to_string(restart_attempts) + "/3) in " + std::to_string(delay_s) + "s");
+               std::to_string(restart_attempts) + "/2) in " + std::to_string(delay_s) + "s");
         for (int i = 0; i < delay_s * 10 && I->running && I->display_on; ++i) usleep(100 * 1000);
         if (!I->running || !I->display_on) return;
         bool input_ready = false;

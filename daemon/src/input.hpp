@@ -87,19 +87,23 @@ class InputChannel {
       }
       note("init: adb link is online");
       // A software-emulated guest can be slow to take the push right after boot,
-      // so allow a long timeout and one retry after creating the target directory.
+      // but a long timeout on a guest whose adb link is already unhealthy loads
+      // the link for minutes and loses it for the rest of the run. Keep every
+      // attempt short, so a dead link is detected in about a minute and the
+      // display falls back to screencap instead of stalling the whole session.
+      const int kPushTimeoutMs = 90000;
       const int64_t push_t0 = now_ms();
       std::string push_error;
-      bool pushed = adb.push(scrcpy_jar, jar_path, 240000, &push_error);
+      bool pushed = adb.push(scrcpy_jar, jar_path, kPushTimeoutMs, &push_error);
       if (!pushed) {
         sl::run({adb_bin(), "-s", adb.serial, "shell", "mkdir -p /data/local/tmp"}, 20000);
-        pushed = adb.push(scrcpy_jar, jar_path, 240000, &push_error);
+        pushed = adb.push(scrcpy_jar, jar_path, kPushTimeoutMs, &push_error);
       }
       if (!pushed) {
         // Some guests refuse a direct write into /data/local/tmp. Stage the jar on
         // the shared storage and copy it in from there.
         std::string stage_error;
-        if (adb.push(scrcpy_jar, "/sdcard/scrcpy-server.jar", 240000, &stage_error)) {
+        if (adb.push(scrcpy_jar, "/sdcard/scrcpy-server.jar", kPushTimeoutMs, &stage_error)) {
           adb.shell("cp /sdcard/scrcpy-server.jar /data/local/tmp/scrcpy-server.jar || "
                     "su 0 cp /sdcard/scrcpy-server.jar /data/local/tmp/scrcpy-server.jar");
           auto probe = [&]() {
