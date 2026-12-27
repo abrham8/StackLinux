@@ -121,6 +121,29 @@ refuses it (`Hardware has no pitchlock`, probe error -38), so Android runs on a
 32-bit pixels. Run 53 tests plain std VGA plus a 24-bit VESA mode on the
 software path, which should give the guest a 32-bit frame buffer.
 
+Run 53 (main 7c756cf) proved the display fix: the guest screens are clean and
+the Android boot logo renders correctly at 1024x768, with no stripes. The run
+still failed at the app step, on the guest side: the scrcpy server dies on this
+Android 9 image (`WindowManager.registerRotationWatcher` exception), the jar
+push waited 240 s per try and timed out, and the adb link was lost for the rest
+of the run. Commit dc4203a cuts that load: every jar push waits 90 s and the
+display stream gives up after two failed restarts.
+
+## Roblox test APK
+
+All the usual APK mirrors answer 403 to a cloud host, but the Aptoide API works
+and gives a direct download:
+
+- URL: https://pool.apk.aptoide.com/appupdaterx/com-roblox-client-22294-77603060-a5e7e109525ee4b6566d533c6d8b2c2b.apk
+- Roblox 2.748.1527, package `com.roblox.client`, 239,484,151 B
+- md5 a5e7e109525ee4b6566d533c6d8b2c2b (matches the store listing)
+- sha256 6674ca356ed366c3b30f03112c859422e22cb436c850a48a04b6598f35fad786
+- native libs for arm64-v8a, armeabi-v7a and **x86_64**, so it can run natively
+  on the x86_64 Android 9 image without ARM translation
+- signed with the Roblox Corporation key (APK Signature Scheme v2)
+
+Use it as `apk_url` with `apk_package=com.roblox.client` in the boot check.
+
 ## Where things stand (beta)
 
 The beta path works end to end on this cloud host:
