@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Latest cloud test (2026-12-27)
 
-Boot check runs 38 to 47 on a clean cloud runner with no KVM and no GPU:
+Boot check runs 38 to 48 on a clean cloud runner with no KVM and no GPU:
 
 | Check | Result |
 |---|---|
@@ -17,7 +17,7 @@ Boot check runs 38 to 47 on a clean cloud runner with no KVM and no GPU:
 | Houdini mapped in the guest | `native.bridge=libhoudini.so`, `abilist64=x86_64,arm64-v8a` |
 | ARM app install and launch | pass, Termux arm64 ran (pid alive, activity RESUMED) |
 | App screen draws | pass since run 39; run 40 shot is lit (mean 0.53, run 38 was black) |
-| Termux first run setup | close: the guest's own download is too slow, so the boot check pushes the prefix from the host. Run 47 got the 104 MB tar across and the files landed (120 MB on disk, `bin/bash` present), but the guest `tar` exits 2 on the refused `chown` of every entry, so the link step never ran and `bin/sh` was missing |
+| Termux shell in the app | pass in run 48: the host-pushed prefix unpacks as the app user (3668 files, 123 MB), all 1218 links are made, `bin/sh` and `bin/login` are there, the arm64 `bash` runs, and the Termux window shows a live shell running its own bootstrap second stage |
 
 Run 40 failed in the app step only because a full `logcat -d` dump is very slow
 here and the step hit its 40 minute limit. Commit 98c2fd9 bounds every dump with
@@ -68,6 +68,22 @@ Termux failed with `exec(".../usr/bin/login"): No such file or directory`, then
 the ARM proof with `library "libreadline.so.8" not found`. The fix ignores the
 tar exit code, tries `--no-same-owner` first, counts the unpacked files, and
 requires `bin/sh` (a link) before it prints `PREFIX_READY`. Run 48 tests that.
+
+Run 48 (main d3f4d55) is the first run with a working Linux shell inside the app.
+The prefix unpacked as the app user: `files unpacked: 3668`, `links made: 1218`,
+`bin/bash`, `bin/login` and `bin/sh -> dash` all listed, `PREFIX_READY`, 123 MB on
+disk, and the daemon log shows `houdini Initialize library(version: 9.0.7a_z.38597)
+successfully`. The app shot is a real Termux shell: the welcome banner, then
+`Running termux-bootstrap second stage` and `Running 'coreutils' package postinst`.
+The app kept pid 16189 alive for the whole check.
+
+The ARM proof text was the only weak part: it printed `bash-ok` and then failed on
+`uname` and `grep` with `"/system/lib64/arm64/libaeabi_map.so" has unexpected
+e_machine: 183 (EM_AARCH64)`, because those two binaries are from coreutils and
+the app was still installing coreutils at that moment. Commit 5be2c37 changes the
+proof to bash builtins only (`$MACHTYPE`, a builtin loop over `/proc/self/maps`),
+retries bash while the first run setup is busy, and repeats the proof 45 s after
+the app is started again. Run 49 tests that.
 
 ## Where things stand (beta)
 
