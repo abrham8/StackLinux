@@ -287,7 +287,7 @@ jobs:
       # output, the process id, the logcat and a picture of the guest screen.
       - name: Install and launch an app (optional)
         if: inputs.apk_url != ''
-        timeout-minutes: 40
+        timeout-minutes: 55
         env:
           STACKLINUX_APP_WAIT_MINUTES: ${{ inputs.app_wait_minutes }}
         run: |
@@ -453,8 +453,21 @@ jobs:
           WAIT_MIN="${STACKLINUX_APP_WAIT_MINUTES:-0}"
           case "$WAIT_MIN" in ''|*[!0-9]*) WAIT_MIN=0 ;; esac
           if [ "$WAIT_MIN" -gt 0 ]; then
-            echo "waiting $WAIT_MIN min for the app to draw"
-            sleep $((WAIT_MIN * 60))
+            echo "waiting up to $WAIT_MIN min for the app to draw and for the first run setup to end"
+            # Termux finishes its bootstrap after the window is up, and the
+            # prefix appears only when it is done. Poll for it, and also keep
+            # polling until the screen is lit, so a slow guest is not cut short.
+            WAIT_END=$(( $(date +%s) + WAIT_MIN * 60 ))
+            while [ "$(date +%s)" -lt "$WAIT_END" ]; do
+              if adb -s "$SERIAL" shell test -x /data/data/com.termux/files/usr/bin/bash 2>/dev/null; then
+                echo "termux prefix ready" | tee -a logs/app-bootstrap.txt
+                break
+              fi
+              echo "waiting: no termux prefix yet $(date -u +%H:%M:%S)" >> logs/app-bootstrap.txt
+              sleep 20
+            done
+            adb -s "$SERIAL" shell ls -l /data/data/com.termux/files/usr/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
+            adb -s "$SERIAL" shell du -sh /data/data/com.termux/files 2>&1 | tee -a logs/app-bootstrap.txt || true
           fi
           BEST=0
           for shot in 1 2 3 4 5 6 7 8; do
@@ -472,14 +485,15 @@ jobs:
           done
           echo "best app screen brightness: $BEST"
           # A lit screen means the app drew, so stop early next time.
-          adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
+          # A full logcat dump on a slow guest can run for minutes, so every
+          # dump is bounded. The live capture already holds the whole run.
+          timeout 240 adb -s "$SERIAL" shell logcat -d -t 4000 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
           cat logs/app-logcat.txt || true
           # Houdini says why it does or does not start in these lines.
-          adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "houdini|nativebridge|binfmt" | tail -80 > logs/app-houdini-log.txt || true
+          timeout 240 adb -s "$SERIAL" shell logcat -d -t 4000 2>/dev/null | grep -iE "houdini|nativebridge|binfmt" | tail -80 > logs/app-houdini-log.txt || true
           cat logs/app-houdini-log.txt || true
           kill "$LOGCAT_PID" 2>/dev/null || true
-          adb -s "$SERIAL" shell logcat -d -b all > logs/app-logcat-full.txt 2>/dev/null || true
-          adb -s "$SERIAL" shell dmesg > logs/app-dmesg-after-full.txt 2>/dev/null || true
+          timeout 240 adb -s "$SERIAL" shell dmesg 2>/dev/null | tail -400 > logs/app-dmesg-after-full.txt || true
           adb -s "$SERIAL" shell ls -l /data/tombstones > logs/app-tombstones.txt 2>/dev/null || true
           for t in $(adb -s "$SERIAL" shell ls /data/tombstones 2>/dev/null | tr -d '\r' | tail -3); do
             echo "=== $t ===" >> logs/app-tombstones.txt
