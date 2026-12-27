@@ -474,35 +474,63 @@ jobs:
               ls -l /tmp/termux-bootstrap.zip | tee -a logs/app-bootstrap.txt
               # The zip holds the Termux prefix itself (bin, usr, var and
               # SYMLINKS.txt). The guest tar is toybox tar and reads no gzip
-              # and no zip, so unpack here and push one plain tar. The links in
-              # SYMLINKS.txt become real links first, so tar stores them as such.
+              # and no zip, so unpack here and push one plain tar. The guest tar
+              # may not create links either, so the tar holds only real files
+              # and folders and the links are made in the guest with ln -s.
               rm -rf /tmp/prefix && mkdir -p /tmp/prefix
               unzip -q /tmp/termux-bootstrap.zip -d /tmp/prefix 2>&1 | tee -a logs/app-bootstrap.txt || true
+              : > /tmp/prefix-links.txt
               LINKS=0
               if [ -f /tmp/prefix/SYMLINKS.txt ]; then
                 while IFS= read -r line; do
                   T="${line%%←*}"
                   N="${line#*←}"
                   N="${N#./}"
+                  [ -n "$N" ] || continue
                   mkdir -p "$(dirname "/tmp/prefix/$N")"
-                  ln -sfn "$T" "/tmp/prefix/$N"
+                  printf './%s←%s\n' "$N" "$T" >> /tmp/prefix-links.txt
                   LINKS=$((LINKS + 1))
                 done < /tmp/prefix/SYMLINKS.txt
               fi
-              echo "symlinks made: $LINKS" | tee -a logs/app-bootstrap.txt
+              echo "symlinks listed: $LINKS" | tee -a logs/app-bootstrap.txt
               ls /tmp/prefix/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
-              tar -C /tmp/prefix -cf /tmp/termux-prefix.tar . 2>&1 | tee -a logs/app-bootstrap.txt || true
-              ls -l /tmp/termux-prefix.tar | tee -a logs/app-bootstrap.txt || true
+              ( cd /tmp/prefix && find . \( -type f -o -type d \) -print | tar -cf /tmp/termux-prefix.tar -T - ) 2>&1 | tee -a logs/app-bootstrap.txt || true
+              ls -l /tmp/termux-prefix.tar /tmp/prefix-links.txt | tee -a logs/app-bootstrap.txt || true
+              # One script does the whole unpack as the app user. Passing the
+              # commands through `run-as ... sh -c '...'` does not work: the
+              # device shell re-splits the words, so only the first command runs.
+              cat > /tmp/unpack-prefix.sh <<'UNPACK'
+          #!/system/bin/sh
+          cd /data/data/com.termux/files || exit 1
+          rm -rf usr
+          mkdir -p usr
+          cd usr || exit 1
+          tar xf /data/local/tmp/termux-prefix.tar || { echo "tar failed"; exit 2; }
+          if [ -f /data/local/tmp/termux-prefix-links.txt ]; then
+            n=0
+            while IFS= read -r line; do
+              N="${line%%←*}"
+              T="${line#*←}"
+              [ -n "$N" ] || continue
+              ln -sfn "$T" "$N"
+              n=$((n + 1))
+            done < /data/local/tmp/termux-prefix-links.txt
+            echo "links made: $n"
+          fi
+          test -x /data/data/com.termux/files/usr/bin/bash && echo PREFIX_READY
+          UNPACK
               adb -s "$SERIAL" shell am force-stop com.termux >/dev/null 2>&1 || true
               sleep 2
               if timeout 600 adb -s "$SERIAL" push /tmp/termux-prefix.tar /data/local/tmp/termux-prefix.tar 2>&1 | tee -a logs/app-bootstrap.txt; then
-                timeout 60 adb -s "$SERIAL" shell chmod 644 /data/local/tmp/termux-prefix.tar 2>&1 | tee -a logs/app-bootstrap.txt || true
-                timeout 600 adb -s "$SERIAL" shell run-as com.termux sh -c 'rm -rf files/usr && mkdir -p files/usr && cd files/usr && tar xf /data/local/tmp/termux-prefix.tar' 2>&1 | tee -a logs/app-bootstrap.txt || true
+                timeout 60 adb -s "$SERIAL" push /tmp/unpack-prefix.sh /tmp/prefix-links.txt /data/local/tmp/ 2>&1 | tee -a logs/app-bootstrap.txt || true
+                timeout 60 adb -s "$SERIAL" shell chmod 644 /data/local/tmp/termux-prefix.tar /data/local/tmp/unpack-prefix.sh /data/local/tmp/termux-prefix-links.txt 2>&1 | tee -a logs/app-bootstrap.txt || true
+                echo "unpacking as the app user" | tee -a logs/app-bootstrap.txt
+                timeout 900 adb -s "$SERIAL" shell run-as com.termux sh /data/local/tmp/unpack-prefix.sh 2>&1 | tail -20 | tee -a logs/app-bootstrap.txt || true
               fi
             else
               echo "could not download the bootstrap from $BOOT_URL" | tee -a logs/app-bootstrap.txt
             fi
-            if timeout 60 adb -s "$SERIAL" shell run-as com.termux test -x files/usr/bin/bash 2>/dev/null; then
+            if timeout 60 adb -s "$SERIAL" shell run-as com.termux test -x /data/data/com.termux/files/usr/bin/bash 2>/dev/null; then
               echo "termux prefix ready from the pushed bootstrap" | tee -a logs/app-bootstrap.txt
               PREFIX_OK=yes
               # The real ARM proof: run the arm64 bash from the prefix as the
@@ -513,7 +541,8 @@ jobs:
               echo "=== arm bash proof" >> logs/app-arm-proof.txt
               timeout 120 adb -s "$SERIAL" shell run-as com.termux sh /data/local/tmp/armproof.sh 2>&1 | tee -a logs/app-arm-proof.txt || true
             fi
-            timeout 60 adb -s "$SERIAL" shell run-as com.termux du -sh files 2>&1 | tee -a logs/app-bootstrap.txt || true
+            echo "prefix size:" | tee -a logs/app-bootstrap.txt || true
+            timeout 60 adb -s "$SERIAL" shell run-as com.termux du -sh /data/data/com.termux/files 2>&1 | tee -a logs/app-bootstrap.txt || true
             # Start the app again so it opens a shell on the prefix that is there.
             adb -s "$SERIAL" shell am force-stop com.termux >/dev/null 2>&1 || true
             sleep 3
@@ -547,7 +576,7 @@ jobs:
             # prefix was there. The debug APK allows run-as, so ask as the
             # app's own user instead.
             while [ "$(date +%s)" -lt "$WAIT_END" ]; do
-              if adb -s "$SERIAL" shell run-as com.termux test -x files/usr/bin/bash 2>/dev/null; then
+              if adb -s "$SERIAL" shell run-as com.termux test -x /data/data/com.termux/files/usr/bin/bash 2>/dev/null; then
                 echo "termux prefix ready" | tee -a logs/app-bootstrap.txt
                 break
               fi
@@ -559,7 +588,7 @@ jobs:
               fi
               sleep 20
             done
-            adb -s "$SERIAL" shell run-as com.termux ls -l files/usr/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
+            adb -s "$SERIAL" shell run-as com.termux ls -l /data/data/com.termux/files/usr/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
             adb -s "$SERIAL" shell run-as com.termux du -sh files 2>&1 | tee -a logs/app-bootstrap.txt || true
           fi
           BEST=0
