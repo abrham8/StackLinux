@@ -1,11 +1,28 @@
 # Project StackLinux — Status
 
-Last update: 2026-12-23 (session 2)
+Last update: 2026-12-27
 
 ## Goal
 Native Linux desktop Android gaming emulator and app player ("Project StackLinux"),
 replicating the core of BlueStacks: Android x86_64 VM backend, ARM translation,
 low-latency display, keymapping + overlay, and a launcher hub GUI.
+
+## Latest cloud test (2026-12-27)
+
+Boot check runs 38 to 40 on a clean cloud runner with no KVM and no GPU:
+
+| Check | Result |
+|---|---|
+| Android 9 image + Houdini both ABIs | pass |
+| Houdini mapped in the guest | `native.bridge=libhoudini.so`, `abilist64=x86_64,arm64-v8a` |
+| ARM app install and launch | pass, Termux arm64 ran (pid alive, activity RESUMED) |
+| App screen draws | pass since run 39; run 40 shot is lit (mean 0.53, run 38 was black) |
+| Termux first run setup | still in progress after 16 min on this guest (slow TCG disk, no GPU) |
+
+Run 40 failed in the app step only because a full `logcat -d` dump is very slow
+here and the step hit its 40 minute limit. Commit 98c2fd9 bounds every dump with
+`timeout`, gives the app step 55 minutes and polls for the Termux prefix instead
+of sleeping a fixed time.
 
 ## Where things stand (beta)
 
