@@ -234,6 +234,16 @@ jobs:
               /system/bin/houdini64 /system/bin/houdini /system/lib64/arm64/libc.so 2>&1 || true
             echo "--- binfmt"
             adb -s "$SERIAL" shell ls /proc/sys/fs/binfmt_misc 2>&1 || true
+            echo "--- bridge state"
+            adb -s "$SERIAL" shell getprop ro.enable.native.bridge.exec 2>&1 || true
+            adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge 2>&1 || true
+            Z="$(adb -s "$SERIAL" shell pidof zygote64 2>/dev/null | tr -d '\r')"
+            echo "zygote64 pid: ${Z:-?}"
+            if [ -n "$Z" ]; then
+              adb -s "$SERIAL" shell cat /proc/$Z/cmdline 2>/dev/null | tr '\0' ' ' || true
+              echo
+              adb -s "$SERIAL" shell cat /proc/$Z/maps 2>/dev/null | grep -c houdini || true
+            fi
             echo "--- native bridge log"
             adb -s "$SERIAL" shell logcat -d -b main,system 2>/dev/null | grep -iE 'nativebridge|houdini' | tail -20 || true
             echo "--- abi list from pm"
