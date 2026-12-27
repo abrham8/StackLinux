@@ -644,7 +644,16 @@ static void boot_flow(Instance* I) {
     logmsg("[" + I->id + "] QEMU device help lacks virtio-vga-gl; using software renderer");
   std::string gpu = "-device vmware-svga";
   std::string gpu_desc = "vmware-svga (software 2D)";
-  if (renderer == "virtio") {
+  if (renderer == "software") {
+    // The guest's vmwgfx driver refuses this emulated adapter ("Hardware has no
+    // pitchlock"), so Android falls back to a 16-bit VESA frame buffer while it
+    // still draws 32-bit pixels. The VESA picture and every host readback of it
+    // then come out striped. Plain std VGA gives the guest a 32-bit frame buffer
+    // (bochs DRM, or a 24/32-bit VESA mode), so the screen is clean both in the
+    // guest and in a host framebuffer read.
+    gpu = "-device VGA";
+    gpu_desc = "std VGA (software 2D, clean 32-bit frame buffer)";
+  } else if (renderer == "virtio") {
     gpu = "-device virtio-vga";
     gpu_desc = "virtio-vga (software 2D)";
   } else if (renderer == "virgl") {
@@ -661,8 +670,9 @@ static void boot_flow(Instance* I) {
               sysdisk = g_home + "/system/sysdisk.img";
   std::string append = "root=/dev/ram0 androidboot.hardware=android_x86_64 SRC= DATA=vda SETUPWIZARD=0 "
                        "console=ttyS0 androidboot.console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm "
-                       "androidboot.selinux=permissive "
-                       "vga=788 " + std::to_string(I->width) + "x" + std::to_string(I->height);
+                       "androidboot.selinux=permissive " +
+                       std::string(renderer == "software" ? "vga=789 " : "vga=788 ") +
+                       std::to_string(I->width) + "x" + std::to_string(I->height);
   // Extra guest kernel parameters for a diagnosis run: SL_EXTRA_APPEND="loglevel=8".
   if (const char* extra = getenv("SL_EXTRA_APPEND")) {
     if (*extra) {

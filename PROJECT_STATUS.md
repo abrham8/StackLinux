@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Latest cloud test (2026-12-27)
 
-Boot check runs 38 to 51 on a clean cloud runner with no KVM and no GPU:
+Boot check runs 38 to 52 on a clean cloud runner with no KVM and no GPU:
 
 | Check | Result |
 |---|---|
@@ -107,6 +107,19 @@ map lines, and `houdini_in_bash: 2`. The bootstrap log shows `files unpacked:
 
 No new release follows runs 50 and 51: only CI and docs changed since
 v0.1.11-beta, so the beta tarball stays as it is.
+
+Run 52 (main cadf40a) ran the new host framebuffer source and passed the app
+checks: the ARM proof is still clean (`bash-ok`, `machtype:
+aarch64-unknown-linux-android`, `hosttype: aarch64`, `houdini_in_bash: 2` before
+and after the relaunch), the prefix still unpacks and the Termux shell draws.
+The display part is the finding: the daemon reaches QEMU over the control socket
+and switches to the host readback (`display source: qemu screendump`), but the
+pictures come out striped and doubled, and a QMP still taken by the workflow
+shows the same fault. The guest has no DRM driver on this adapter: `vmwgfx`
+refuses it (`Hardware has no pitchlock`, probe error -38), so Android runs on a
+16-bit VESA frame buffer (`vesafb: mode is 800x600x16`) while its composer draws
+32-bit pixels. Run 53 tests plain std VGA plus a 24-bit VESA mode on the
+software path, which should give the guest a 32-bit frame buffer.
 
 ## Where things stand (beta)
 
