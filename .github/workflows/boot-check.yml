@@ -76,6 +76,22 @@ jobs:
           STACKLINUX_HOUDINI_ABI: ${{ inputs.houdini_abi }}
         run: bash scripts/install.sh
 
+      - name: Check the ARM translation is in the image
+        if: inputs.install_houdini != ''
+        run: |
+          # A dispatch value that the setup script does not understand used to
+          # skip Houdini silently, and the run then failed much later with an
+          # ABI error that looked like a translation bug. Fail here instead.
+          if [ ! -s data/houdini-installed ]; then
+            echo "Houdini was requested (install_houdini=${{ inputs.install_houdini }}) but the setup script did not install it"
+            exit 1
+          fi
+          if ! grep -aq libhoudini.so data/system/sysdisk.img; then
+            echo "Houdini was requested but libhoudini.so is not in the system disk"
+            exit 1
+          fi
+          echo "Houdini ($(cat data/houdini-installed)) is in the system disk"
+
       - name: Start the virtual display
         run: |
           # The userspace script uses a user namespace, which GitHub runners block.
@@ -214,7 +230,7 @@ jobs:
           fi
 
       - name: Houdini check (optional)
-        if: inputs.install_houdini == '1'
+        if: inputs.install_houdini != ''
         timeout-minutes: 15
         run: |
           set -u
