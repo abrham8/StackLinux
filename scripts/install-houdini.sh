@@ -212,21 +212,11 @@ stage_payload() {
       ;;
   esac
 
-  # Houdini wants to bind-mount an ARM cpuinfo over /proc/cpuinfo. In an app
-  # process that mount fails with EPERM (no CAP_SYS_ADMIN), and Houdini then
-  # refuses to start: Initialize library... failed(0x00010002). Root must do it
-  # before zygote starts, so this small script runs from the boot service.
-  mkdir -p "$stage/bin"
-  cat > "$stage/bin/stacklinux-houdini-cpuinfo" <<'EOS'
-#!/system/bin/sh
-# StackLinux: show Houdini an ARM /proc/cpuinfo (added by install-houdini.sh).
-for f in /system/lib64/arm64/cpuinfo /system/lib/arm/cpuinfo; do
-  [ -f "$f" ] || continue
-  mount -o bind "$f" /proc/cpuinfo 2>/dev/null && exit 0
-  mount --bind "$f" /proc/cpuinfo 2>/dev/null && exit 0
-done
-exit 0
-EOS
+  # No /proc/cpuinfo mount: Houdini wants to see x86 host information there, and
+  # it tries to put its own x86 cpuinfo in place itself. The old StackLinux
+  # script mounted an ARM cpuinfo instead, which is the opposite of what it
+  # needs. The start failure (0x00010002) comes from the ChromeOS CPUID check
+  # for a GenuineIntel CPU, not from cpuinfo.
   printf '%s\n' "$stage"
 }
 
@@ -241,7 +231,6 @@ staged_dirs() { (cd "$1" && find . -mindepth 1 -type d | sed 's|^\./||' | sort);
 staged_mode() {
   case "$1" in
     bin/houdini|bin/houdini64|bin/enable_nativebridge) printf '0100755' ;;
-    bin/stacklinux-houdini-cpuinfo) printf '0100755' ;;
     *) printf '0100644' ;;
   esac
 }
@@ -291,11 +280,10 @@ write_binfmt_init() {
   rc="$(mktemp)"
   cat > "$rc" <<'EOF'
 # StackLinux ARM translation (added by scripts/install-houdini.sh).
-# Registers the Houdini binfmt_misc entries on every boot, and shows Houdini an
-# ARM /proc/cpuinfo. An app process cannot do that mount itself.
+# Registers the Houdini binfmt_misc entries on every boot. They are kernel
+# state, so they do not survive a reboot.
 on post-fs-data
     exec - root root -- /system/bin/enable_nativebridge
-    exec - root root -- /system/bin/stacklinux-houdini-cpuinfo
 EOF
   if image_has_dir "$prefix/etc/init"; then
     debugfs -w -R "rm $prefix/etc/init/stacklinux-houdini.rc" "$IMAGE" >/dev/null 2>&1

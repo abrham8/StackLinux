@@ -239,9 +239,12 @@ jobs:
             adb -s "$SERIAL" shell 'ls -l /system/fake-libs/libart.so /system/fake-libs64/libart.so 2>&1' || true
             echo "--- cpuinfo seen by processes"
             adb -s "$SERIAL" shell 'head -3 /proc/cpuinfo; grep -c . /proc/cpuinfo' || true
-            echo "--- cpuinfo helper"
-            adb -s "$SERIAL" shell 'ls -l /system/bin/stacklinux-houdini-cpuinfo /system/etc/init/stacklinux-houdini.rc 2>&1; \
-              ls /system/bin/enable_nativebridge 2>&1' || true
+            echo "--- cpu vendor (Houdini checks for GenuineIntel)"
+            adb -s "$SERIAL" shell 'grep -m2 -E "vendor_id|^model name" /proc/cpuinfo' 2>&1 || true
+            echo "--- qemu cpu model"
+            ps -C qemu-system-x86_64 -o args= 2>/dev/null | tr ' ' '\n' | grep -A1 -x -- '-cpu' || true
+            echo "--- boot service"
+            adb -s "$SERIAL" shell 'ls -l /system/etc/init/stacklinux-houdini.rc /system/bin/enable_nativebridge 2>&1' || true
             echo "--- binfmt"
             adb -s "$SERIAL" shell ls /proc/sys/fs/binfmt_misc 2>&1 || true
             echo "--- bridge state"
@@ -383,10 +386,13 @@ jobs:
           : > logs/app-pid.txt
           for try in 1 2; do
             echo "launch try $try" | tee -a logs/app-launch.txt
+            # am start -W waits for the first frame. An app that dies during
+            # launch never reports back, so the command hung for 30 minutes and
+            # the run failed on the step timeout instead of on the app.
             if echo "$COMP" | grep -q '/'; then
-              adb -s "$SERIAL" shell am start -W -n "$COMP" 2>&1 | tee -a logs/app-launch.txt || true
+              timeout 90 adb -s "$SERIAL" shell am start -W -n "$COMP" 2>&1 | tee -a logs/app-launch.txt || echo "am start timed out or failed" | tee -a logs/app-launch.txt
             else
-              adb -s "$SERIAL" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee -a logs/app-launch.txt || true
+              timeout 90 adb -s "$SERIAL" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee -a logs/app-launch.txt || echo "monkey timed out or failed" | tee -a logs/app-launch.txt
             fi
             PID=""
             for i in $(seq 1 12); do
