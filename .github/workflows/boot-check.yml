@@ -272,7 +272,9 @@ jobs:
             echo "apks: $APKS"
             adb -s "$SERIAL" install-multiple -r -t $APKS 2>&1 | tee logs/app-install.txt || true
           else
-            adb -s "$SERIAL" install -r -t app/download 2>&1 | tee logs/app-install.txt || true
+            # adb only installs a file whose name ends in .apk
+            cp app/download app/app.apk
+            adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee logs/app-install.txt || true
           fi
           cat logs/app-install.txt || true
 
