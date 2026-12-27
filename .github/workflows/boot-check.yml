@@ -255,7 +255,7 @@ jobs:
       # output, the process id, the logcat and a picture of the guest screen.
       - name: Install and launch an app (optional)
         if: inputs.apk_url != ''
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           set -u
           export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
@@ -281,6 +281,33 @@ jobs:
           echo "framework_up=$UP" | tee logs/app-framework.txt
           adb -s "$SERIAL" shell cat /proc/meminfo 2>/dev/null | head -5 | tee logs/app-meminfo-before.txt || true
           adb -s "$SERIAL" shell dmesg 2>/dev/null | grep -iE 'oom|out of memory|watchdog|killed process' | tail -20 > logs/app-dmesg-before.txt || true
+          adb -s "$SERIAL" shell dmesg > logs/app-dmesg-before-full.txt 2>/dev/null || true
+
+          # The first boot of a fresh data image still runs setup, dexopt and
+          # index jobs. On a TCG guest that load can trip the kernel watchdog
+          # and Android then restarts system_server under the install. Mark the
+          # guest as set up, stop the setup apps, and wait until it is quiet.
+          echo "--- quieting the guest before the install"
+          adb -s "$SERIAL" shell settings put global device_provisioned 1 || true
+          adb -s "$SERIAL" shell settings put secure user_setup_complete 1 || true
+          adb -s "$SERIAL" shell pm disable-user --user 0 com.google.android.setupwizard || true
+          adb -s "$SERIAL" shell am force-stop com.google.android.setupwizard || true
+          adb -s "$SERIAL" shell am force-stop com.android.vending || true
+          adb -s "$SERIAL" shell am force-stop com.google.android.gms || true
+          adb -s "$SERIAL" shell settings put system screen_off_timeout 1800000 || true
+          echo "--- waiting for the guest to be idle"
+          for i in $(seq 1 30); do
+            LOAD="$(adb -s "$SERIAL" shell cat /proc/loadavg 2>/dev/null | tr -d '\r')"
+            ONE="$(echo "$LOAD" | awk '{print $1}')"
+            echo "load try $i: $LOAD"
+            if [ -n "$ONE" ] && awk "BEGIN{exit !($ONE < 3.0)}"; then break; fi
+            sleep 10
+          done
+
+          # Keep a live log from here on. A logcat -d after the death only
+          # shows the new system_server and hides the line that killed it.
+          adb -s "$SERIAL" logcat -b all -v threadtime > logs/app-live-logcat.txt 2>&1 &
+          LOGCAT_PID=$!
 
           mkdir -p app
           echo "downloading ${{ inputs.apk_url }}"
@@ -302,13 +329,22 @@ jobs:
           else
             # adb only installs a file whose name ends in .apk
             cp app/download app/app.apk
-            for i in 1 2 3; do
+            for i in $(seq 1 10); do
               echo "install try $i"
-              adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee logs/app-install.txt || true
+              adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee "logs/app-install-$i.txt" || true
+              cp "logs/app-install-$i.txt" logs/app-install.txt
               if grep -qi '^Success' logs/app-install.txt; then break; fi
               SVC="$(adb -s "$SERIAL" shell service check package 2>/dev/null | tr -d '\r')"
               echo "package service after try $i: $SVC"
-              sleep 20
+              # Let a restarted framework come back before the next try.
+              n=0
+              while [ $n -lt 12 ] && ! echo "$SVC" | grep -q 'found'; do
+                sleep 10
+                n=$((n + 1))
+                SVC="$(adb -s "$SERIAL" shell service check package 2>/dev/null | tr -d '\r')"
+                echo "  waiting for framework ($n): $SVC"
+              done
+              sleep 10
             done
           fi
           cat logs/app-install.txt || true
@@ -321,6 +357,15 @@ jobs:
             BASE="$(find app -name '*.apk' | head -1)"
             PKG="$(python3 -c 'import re,sys; d=open(sys.argv[1],"rb").read(); c=[x.decode() for x in re.findall(rb"(?:[a-z][a-z0-9_]*\.){2,}[A-Za-z_][A-Za-z0-9_]*", d) if b"android" in x]; print(c[0] if c else "")' "$BASE" 2>/dev/null || true)"
           fi
+          kill "$LOGCAT_PID" 2>/dev/null || true
+          adb -s "$SERIAL" shell logcat -d -b all > logs/app-logcat-full.txt 2>/dev/null || true
+          adb -s "$SERIAL" shell dmesg > logs/app-dmesg-after-full.txt 2>/dev/null || true
+          adb -s "$SERIAL" shell ls -l /data/tombstones > logs/app-tombstones.txt 2>/dev/null || true
+          for t in $(adb -s "$SERIAL" shell ls /data/tombstones 2>/dev/null | tr -d '\r' | tail -3); do
+            echo "=== $t ===" >> logs/app-tombstones.txt
+            adb -s "$SERIAL" shell cat "/data/tombstones/$t" >> logs/app-tombstones.txt 2>/dev/null || true
+          done
+
           echo "package: ${PKG:-unknown}" | tee logs/app-package.txt
           if [ -z "$PKG" ]; then
             echo "could not tell the package name; pass apk_package"

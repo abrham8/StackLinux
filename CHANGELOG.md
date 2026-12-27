@@ -5,6 +5,15 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the app step now marks the guest as set up, stops the setup apps and
+  waits for the guest load to drop before it installs. A fresh data image was
+  still busy and the kernel watchdog hit `system_server` under the install.
+- Added: the app step keeps a live `logcat` from before the install, saves the
+  full host-side memory and dmesg, and pulls `/data/tombstones`. The old
+  `logcat -d` ran after the death and only showed the new `system_server`.
+- Fixed: the install is tried 10 times, and each try waits for the package
+  service to come back after a framework restart.
+
 - Added: Boot check inputs `apk_url` and `apk_package`, and an "Install and launch an app (optional)" step. It downloads an APK (or an XAPK/APKS zip and installs its splits together), reads the package name from the APK when it is not given, launches the app, and saves the install output, the process id, the logcat and a screenshot. That is how a real ARM game is tested on the Android 9 + Houdini image.
 - Fixed: the app step saved a single APK as `app/download`, and adb refused it
   ("filename doesn't end .apk or .apex"). It is copied to `app/app.apk` first.
