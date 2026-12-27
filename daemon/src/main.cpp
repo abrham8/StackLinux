@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cctype>
 #include <cstdlib>
+#include <fstream>
 #include <fcntl.h>
 #include <functional>
 #include <limits>
@@ -674,8 +675,27 @@ static void boot_flow(Instance* I) {
   const std::string qemu_log = rd + "/qemu.log";
   rotate_log_file(qemu_log);
   argv.insert(argv.end(), {"-D", qemu_log});
-  if (kvm) { argv.insert(argv.end(), {"-accel", "kvm", "-cpu", "host"}); }
-  else { argv.insert(argv.end(), {"-accel", "tcg,thread=multi", "-cpu", "max"}); }
+  // Houdini was built for ChromeOS and checks that the CPU says GenuineIntel.
+  // A TCG guest with -cpu max says AuthenticAMD (or nothing the check likes),
+  // so Houdini refuses to start and the linker then refuses every ARM library.
+  // An Intel CPU model makes the guest report GenuineIntel. Override with
+  // STACKLINUX_QEMU_CPU when a machine needs another model.
+  const char *cpu_env = getenv("STACKLINUX_QEMU_CPU");
+  std::string cpu_model = (cpu_env && *cpu_env) ? cpu_env : "Skylake-Client";
+  // Under KVM keep the host CPU only when the host is a real Intel CPU.
+  std::string host_cpu = "host";
+  {
+    std::ifstream f("/proc/cpuinfo");
+    std::string line;
+    while (std::getline(f, line)) {
+      if (line.rfind("vendor_id", 0) == 0) {
+        if (line.find("GenuineIntel") == std::string::npos) host_cpu = cpu_model;
+        break;
+      }
+    }
+  }
+  if (kvm) { argv.insert(argv.end(), {"-accel", "kvm", "-cpu", host_cpu}); }
+  else { argv.insert(argv.end(), {"-accel", "tcg,thread=multi", "-cpu", cpu_model}); }
   argv.insert(argv.end(), {"-smp", std::to_string(I->cpus), "-m", std::to_string(I->mem_mb),
                            "-kernel", kernel, "-initrd", initrd, "-append", append,
                            "-drive", "if=none,id=data,file=" + data_img + ",format=raw,cache=unsafe",

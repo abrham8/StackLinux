@@ -11,10 +11,16 @@ Every release here is a beta. Download the newest beta tarball from the
   (`Initialize library... failed(0x00010002)`), so every ARM library was refused
   by the linker. The installer now writes Houdini's own stubs and says what it
   replaced.
-- Fixed: Houdini wants an ARM `/proc/cpuinfo`, and an app process cannot
-  bind-mount it (no permission). The installer now writes
-  `/system/bin/stacklinux-houdini-cpuinfo` and the Houdini boot service runs it
-  as root, before the Android apps start.
+- Fixed: Houdini from ChromeOS checks the CPU for `GenuineIntel` and refuses to
+  start when it sees another vendor (`Initialize library... failed(0x00010002)`),
+  which is what a QEMU guest reports. The instance now gives the guest an Intel
+  CPU model (`Skylake-Client`), so the check passes. `STACKLINUX_QEMU_CPU`
+  overrides the model. Under KVM the host CPU is kept only on a real Intel host.
+- Fixed: the old boot-time `/proc/cpuinfo` mount is gone. Houdini wants x86 host
+  information there, and the mount showed it ARM data instead.
+- Fixed: the app step could hang for its whole 30 minutes. `am start -W` waits
+  for the first frame, and an app that dies on launch never answers it. The
+  launch is now limited to 90 s, so the step always moves on.
 - Added: the boot check saves the guest Houdini folders, the `/proc/cpuinfo`
   that processes see, the `fake-libs` sizes and `logs/app-houdini-log.txt`, so a
   refused ARM library comes with the reason Houdini gave.
