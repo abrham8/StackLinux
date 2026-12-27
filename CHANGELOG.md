@@ -18,6 +18,12 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: a dead adb link no longer stalls the whole session. Pushing the screen
+  stream server used to wait up to 240 s per attempt, so a guest whose adb link
+  was already bad kept the daemon busy for about 12 minutes and then lost the
+  link for the rest of the run. Every push attempt now waits 90 s, and the
+  display stream gives up after two failed restarts instead of three, so the
+  display falls back to screen grabs quickly.
 - Fixed: with no usable 3D driver the guest ran on a 16-bit VESA frame buffer
   while it drew 32-bit pixels, so the guest screen looked striped and every host
   readback of it was doubled. The software display path now uses plain std VGA
