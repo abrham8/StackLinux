@@ -472,9 +472,32 @@ jobs:
             echo "pushing the termux bootstrap from the host" | tee -a logs/app-bootstrap.txt
             if timeout 300 curl -fsSL "$BOOT_URL" -o /tmp/termux-bootstrap.zip; then
               ls -l /tmp/termux-bootstrap.zip | tee -a logs/app-bootstrap.txt
-              if timeout 300 adb -s "$SERIAL" push /tmp/termux-bootstrap.zip /data/local/tmp/termux-bootstrap.zip 2>&1 | tee -a logs/app-bootstrap.txt; then
-                timeout 60 adb -s "$SERIAL" shell chmod 644 /data/local/tmp/termux-bootstrap.zip 2>&1 | tee -a logs/app-bootstrap.txt || true
-                timeout 300 adb -s "$SERIAL" shell run-as com.termux sh -c 'cd files && tar xzf /data/local/tmp/termux-bootstrap.zip' 2>&1 | tee -a logs/app-bootstrap.txt || true
+              # The zip holds the Termux prefix itself (bin, usr, var and
+              # SYMLINKS.txt). The guest tar is toybox tar and reads no gzip
+              # and no zip, so unpack here and push one plain tar. The links in
+              # SYMLINKS.txt become real links first, so tar stores them as such.
+              rm -rf /tmp/prefix && mkdir -p /tmp/prefix
+              unzip -q /tmp/termux-bootstrap.zip -d /tmp/prefix 2>&1 | tee -a logs/app-bootstrap.txt || true
+              LINKS=0
+              if [ -f /tmp/prefix/SYMLINKS.txt ]; then
+                while IFS= read -r line; do
+                  T="${line%%←*}"
+                  N="${line#*←}"
+                  N="${N#./}"
+                  mkdir -p "$(dirname "/tmp/prefix/$N")"
+                  ln -sfn "$T" "/tmp/prefix/$N"
+                  LINKS=$((LINKS + 1))
+                done < /tmp/prefix/SYMLINKS.txt
+              fi
+              echo "symlinks made: $LINKS" | tee -a logs/app-bootstrap.txt
+              ls /tmp/prefix/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
+              tar -C /tmp/prefix -cf /tmp/termux-prefix.tar . 2>&1 | tee -a logs/app-bootstrap.txt || true
+              ls -l /tmp/termux-prefix.tar | tee -a logs/app-bootstrap.txt || true
+              adb -s "$SERIAL" shell am force-stop com.termux >/dev/null 2>&1 || true
+              sleep 2
+              if timeout 600 adb -s "$SERIAL" push /tmp/termux-prefix.tar /data/local/tmp/termux-prefix.tar 2>&1 | tee -a logs/app-bootstrap.txt; then
+                timeout 60 adb -s "$SERIAL" shell chmod 644 /data/local/tmp/termux-prefix.tar 2>&1 | tee -a logs/app-bootstrap.txt || true
+                timeout 600 adb -s "$SERIAL" shell run-as com.termux sh -c 'rm -rf files/usr && mkdir -p files/usr && cd files/usr && tar xf /data/local/tmp/termux-prefix.tar' 2>&1 | tee -a logs/app-bootstrap.txt || true
               fi
             else
               echo "could not download the bootstrap from $BOOT_URL" | tee -a logs/app-bootstrap.txt
@@ -482,6 +505,13 @@ jobs:
             if timeout 60 adb -s "$SERIAL" shell run-as com.termux test -x files/usr/bin/bash 2>/dev/null; then
               echo "termux prefix ready from the pushed bootstrap" | tee -a logs/app-bootstrap.txt
               PREFIX_OK=yes
+              # The real ARM proof: run the arm64 bash from the prefix as the
+              # app's own user and look at that process's maps. A toybox sh run
+              # through run-as says nothing about the ARM layer.
+              printf '%s\n' '#!/system/bin/sh' 'cd /data/data/com.termux/files/usr || exit 1' "./bin/bash -c 'echo bash-ok; echo bash-uname:; uname -m; echo houdini_in_bash:; grep -c libhoudini /proc/self/maps; grep -m5 libhoudini /proc/self/maps'" > /tmp/armproof.sh
+              adb -s "$SERIAL" push /tmp/armproof.sh /data/local/tmp/armproof.sh >/dev/null 2>&1 || true
+              echo "=== arm bash proof" >> logs/app-arm-proof.txt
+              timeout 120 adb -s "$SERIAL" shell run-as com.termux sh /data/local/tmp/armproof.sh 2>&1 | tee -a logs/app-arm-proof.txt || true
             fi
             timeout 60 adb -s "$SERIAL" shell run-as com.termux du -sh files 2>&1 | tee -a logs/app-bootstrap.txt || true
             # Start the app again so it opens a shell on the prefix that is there.

@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Latest cloud test (2026-12-27)
 
-Boot check runs 38 to 41 on a clean cloud runner with no KVM and no GPU:
+Boot check runs 38 to 43 on a clean cloud runner with no KVM and no GPU:
 
 | Check | Result |
 |---|---|
@@ -17,7 +17,7 @@ Boot check runs 38 to 41 on a clean cloud runner with no KVM and no GPU:
 | Houdini mapped in the guest | `native.bridge=libhoudini.so`, `abilist64=x86_64,arm64-v8a` |
 | ARM app install and launch | pass, Termux arm64 ran (pid alive, activity RESUMED) |
 | App screen draws | pass since run 39; run 40 shot is lit (mean 0.53, run 38 was black) |
-| Termux first run setup | still in progress after 16 min in run 40 and 12 min in run 41 on this guest (slow TCG disk, no GPU); no shell prompt yet |
+| Termux first run setup | slow in the guest: no shell prompt after 25 min in run 42 (56 KB of packages). Run 43 pushed the bootstrap zip from the host, but the guest `tar` is toybox tar and read no gzip (`invalid tar format`), so the prefix never landed |
 
 Run 40 failed in the app step only because a full `logcat -d` dump is very slow
 here and the step hit its 40 minute limit. Commit 98c2fd9 bounds every dump with
@@ -32,6 +32,14 @@ shell user, so the ARM proof was empty for the same reason. The workflow now
 sets a home app, asks for the prefix and the app's own maps through
 `run-as com.termux`, and brings Termux back to the front when it loses focus.
 Run 42 waits 25 minutes for the bootstrap.
+
+Run 43 proved the fix for the push is close but not there: the 36 MB bootstrap
+zip reached the guest in 50 s, then `tar xzf` failed with `invalid tar format`,
+because Android 9 ships toybox tar, which reads no gzip. Commit c94c8a4's follow-
+up unpacks the zip on the host, turns `SYMLINKS.txt` into real links, packs one
+plain tar and pushes that, then extracts it as the app user. It also runs the
+pushed arm64 `bash` and greps its own maps for `libhoudini`, so the ARM proof
+comes from an ARM process and not from a toybox shell.
 
 ## Where things stand (beta)
 
