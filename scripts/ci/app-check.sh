@@ -278,6 +278,7 @@ UNPACK
     # the first run setup is still busy.
     cat > /tmp/armproof.sh <<'ARMPROOF'
 #!/system/bin/sh
+# Run 50: count any houdini map, not just libhoudini.
 # The prefix is /data/data/com.termux/files/usr, so name it in full.
 # Run 49 cd'd to .../files and then ran ./bin/bash, which is not there.
 PREFIX=/data/data/com.termux/files/usr
@@ -294,7 +295,10 @@ while [ $i -le 6 ]; do
   i=$((i + 1))
   sleep 20
 done
-"$BASH" -c 'n=0; while IFS= read -r l; do case "$l" in *libhoudini*) n=$((n + 1)); echo "$l";; esac; done < /proc/self/maps; echo houdini_in_bash: $n'
+# In run 50 the count was 0 only because it matched libhoudini. The
+# audit log shows the ARM bash started through /system/bin/houdini64,
+# so match any houdini file and show the first five map lines.
+"$BASH" -c 'n=0; s=0; while IFS= read -r l; do case "$l" in *houdini*) n=$((n + 1)); if [ $s -lt 5 ]; then echo "$l"; s=$((s + 1)); fi;; esac; done < /proc/self/maps; echo houdini_in_bash: $n'
 ARMPROOF
     adb -s "$SERIAL" push /tmp/armproof.sh /data/local/tmp/armproof.sh >/dev/null 2>&1 || true
     echo "=== arm bash proof" >> logs/app-arm-proof.txt
