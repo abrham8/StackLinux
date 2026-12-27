@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Latest cloud test (2026-12-27)
 
-Boot check runs 38 to 43 on a clean cloud runner with no KVM and no GPU:
+Boot check runs 38 to 45 on a clean cloud runner with no KVM and no GPU:
 
 | Check | Result |
 |---|---|
@@ -17,7 +17,7 @@ Boot check runs 38 to 43 on a clean cloud runner with no KVM and no GPU:
 | Houdini mapped in the guest | `native.bridge=libhoudini.so`, `abilist64=x86_64,arm64-v8a` |
 | ARM app install and launch | pass, Termux arm64 ran (pid alive, activity RESUMED) |
 | App screen draws | pass since run 39; run 40 shot is lit (mean 0.53, run 38 was black) |
-| Termux first run setup | slow in the guest: no shell prompt after 25 min in run 42 (56 KB of packages). Run 43 pushed the bootstrap zip from the host, but the guest `tar` is toybox tar and read no gzip (`invalid tar format`), so the prefix never landed |
+| Termux first run setup | still open: the guest's own download is too slow (56 KB after 25 min in run 42), so the boot check pushes the prefix from the host instead. Run 43 failed on the guest toybox `tar` (no gzip), run 44 got the plain tar across in 22 s but the inline `run-as ... sh -c` was re-split by the device shell, so nothing was extracted |
 
 Run 40 failed in the app step only because a full `logcat -d` dump is very slow
 here and the step hit its 40 minute limit. Commit 98c2fd9 bounds every dump with
@@ -40,6 +40,16 @@ up unpacks the zip on the host, turns `SYMLINKS.txt` into real links, packs one
 plain tar and pushes that, then extracts it as the app user. It also runs the
 pushed arm64 `bash` and greps its own maps for `libhoudini`, so the ARM proof
 comes from an ARM process and not from a toybox shell.
+
+Run 44 showed the last two faults: the host side now works (1218 links listed, a
+104 MB plain tar, pushed in 22 s), but the guest commands were passed as
+`adb shell run-as com.termux sh -c '...'`, and the device shell re-splits that
+string, so only `rm` reached `sh -c` (`rm: Needs 1 argument`) and the extract ran
+as the shell user, where it could not write the app's prefix. Commit 9d3e90d
+pushes one script instead (`/data/local/tmp/unpack-prefix.sh`) and runs it as
+the app user, keeps only real files and folders in the tar, and makes the 1218
+links inside the guest with `ln -s` from a pushed list, because the guest toybox
+tar may not create links. Run 45 tests that.
 
 ## Where things stand (beta)
 
