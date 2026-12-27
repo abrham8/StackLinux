@@ -450,6 +450,14 @@ jobs:
           # The cloud runner has no GPU, so the first frame can take a while and
           # screencap can come back all black. Wait as long as the dispatch asks,
           # then take up to 8 shots 20 s apart and keep the brightest one.
+          # A guest with no default home app puts the "Select a Home app"
+          # dialog on top of the app window, and the shots then show the
+          # chooser instead of the app. Pick a home app when the image has one.
+          HOME_COMP="$(adb -s "$SERIAL" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tr -d '\r' | tail -1)"
+          echo "home component: ${HOME_COMP:-none}" | tee -a logs/app-bootstrap.txt
+          if echo "$HOME_COMP" | grep -q '/'; then
+            timeout 60 adb -s "$SERIAL" shell cmd package set-home-activity "$HOME_COMP" 2>&1 | tee -a logs/app-bootstrap.txt || true
+          fi
           WAIT_MIN="${STACKLINUX_APP_WAIT_MINUTES:-0}"
           case "$WAIT_MIN" in ''|*[!0-9]*) WAIT_MIN=0 ;; esac
           if [ "$WAIT_MIN" -gt 0 ]; then
@@ -458,20 +466,38 @@ jobs:
             # prefix appears only when it is done. Poll for it, and also keep
             # polling until the screen is lit, so a slow guest is not cut short.
             WAIT_END=$(( $(date +%s) + WAIT_MIN * 60 ))
+            # The shell user cannot read the app's private data, so every
+            # /data/data check came back "Permission denied" even when the
+            # prefix was there. The debug APK allows run-as, so ask as the
+            # app's own user instead.
             while [ "$(date +%s)" -lt "$WAIT_END" ]; do
-              if adb -s "$SERIAL" shell test -x /data/data/com.termux/files/usr/bin/bash 2>/dev/null; then
+              if adb -s "$SERIAL" shell run-as com.termux test -x files/usr/bin/bash 2>/dev/null; then
                 echo "termux prefix ready" | tee -a logs/app-bootstrap.txt
                 break
               fi
-              echo "waiting: no termux prefix yet $(date -u +%H:%M:%S)" >> logs/app-bootstrap.txt
+              FOCUS="$(adb -s "$SERIAL" shell dumpsys window 2>/dev/null | tr -d '\r' | sed -n 's/.*mCurrentFocus=//p' | head -1)"
+              echo "waiting: no termux prefix yet $(date -u +%H:%M:%S) focus=${FOCUS:-none}" >> logs/app-bootstrap.txt
+              if ! echo "$FOCUS" | grep -q "$PKG"; then
+                adb -s "$SERIAL" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+                timeout 60 adb -s "$SERIAL" shell am start -n "$COMP" >/dev/null 2>&1 || true
+              fi
               sleep 20
             done
-            adb -s "$SERIAL" shell ls -l /data/data/com.termux/files/usr/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
-            adb -s "$SERIAL" shell du -sh /data/data/com.termux/files 2>&1 | tee -a logs/app-bootstrap.txt || true
+            adb -s "$SERIAL" shell run-as com.termux ls -l files/usr/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
+            adb -s "$SERIAL" shell run-as com.termux du -sh files 2>&1 | tee -a logs/app-bootstrap.txt || true
           fi
           BEST=0
           for shot in 1 2 3 4 5 6 7 8; do
             sleep 20
+            # Keep the app on top: a dialog or the launcher can take the focus
+            # while the bootstrap runs, and the shot would show that instead.
+            FOCUS="$(adb -s "$SERIAL" shell dumpsys window 2>/dev/null | tr -d '\r' | sed -n 's/.*mCurrentFocus=//p' | head -1)"
+            if ! echo "$FOCUS" | grep -q "$PKG"; then
+              echo "shot $shot: focus was ${FOCUS:-none}, re-showing the app" >> logs/app-bootstrap.txt
+              adb -s "$SERIAL" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+              timeout 60 adb -s "$SERIAL" shell am start -n "$COMP" >/dev/null 2>&1 || true
+              sleep 5
+            fi
             if adb -s "$SERIAL" exec-out screencap -p > "logs/app-screen-${shot}.png" 2>/dev/null && [ -s "logs/app-screen-${shot}.png" ]; then
               MEAN="$(convert "logs/app-screen-${shot}.png" -colorspace Gray -format '%[fx:mean]' info: 2>/dev/null || echo 0)"
               echo "app screen shot $shot mean brightness: $MEAN" | tee -a logs/app-screen.txt
@@ -513,7 +539,14 @@ jobs:
           echo "the app is running" | tee -a logs/app-launch.txt
           # Proof that the app process runs through the ARM layer.
           APID="$(cat logs/app-pid.txt)"
-          adb -s "$SERIAL" shell "echo maps:; grep -c houdini /proc/$APID/maps 2>/dev/null; grep houdini /proc/$APID/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/$APID/cmdline 2>/dev/null; echo" 2>&1 | tee logs/app-arm-proof.txt || true
+          # /proc/<pid>/maps of another app is not readable by the shell user,
+          # which is why the proof came back empty. Ask as the app's own user.
+          {
+            echo "=== maps as the app user"
+            adb -s "$SERIAL" shell run-as com.termux sh -c 'echo maps:; grep -c houdini /proc/self/maps 2>/dev/null; grep houdini /proc/self/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/self/cmdline 2>/dev/null; echo' 2>&1 || true
+            echo "=== maps as the shell user (pid $APID)"
+            adb -s "$SERIAL" shell "echo maps:; grep -c houdini /proc/$APID/maps 2>/dev/null; grep houdini /proc/$APID/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/$APID/cmdline 2>/dev/null; echo" 2>&1 || true
+          } | tee logs/app-arm-proof.txt || true
 
       - name: Own window check
         env:
