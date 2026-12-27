@@ -153,7 +153,7 @@ jobs:
           fi
 
           curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
-            -d "{\"id\":\"beta\",\"name\":\"Cloud beta\",\"cpus\":${CPUS:-2},\"mem_mb\":${MEM_MB:-3072},\"width\":800,\"height\":600,\"renderer\":\"software\"}" \
+            -d "{\"id\":\"beta\",\"name\":\"Cloud beta\",\"cpus\":${CPUS:-2},\"mem_mb\":${MEM_MB:-3072},\"width\":1024,\"height\":768,\"renderer\":\"software\"}" \
             http://127.0.0.1:19400/api/instances || true
           curl -fsS -m 10 -X POST http://127.0.0.1:19400/api/instances/beta/start
           echo
@@ -336,5 +336,6 @@ jobs:
           name: boot-check-logs
           path: |
             logs/
+            data/daemon.log
             data/instances/**/*.log
           if-no-files-found: warn

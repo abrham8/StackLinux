@@ -150,6 +150,10 @@ static void logmsg(const std::string& s) {
   std::string line = "[" + std::to_string(wall_ms() % 1000000) + "] " + s + "\n";
   append_file(g_home + "/daemon.log", line);
   fputs(line.c_str(), stderr);
+  // daemon.out is a plain file when a run starts the daemon with nohup, so the
+  // default buffering would lose the last lines when the job ends or the run
+  // times out in the middle of a boot.
+  fflush(stderr);
 }
 static std::string sh_quote(const std::string& s) {
   std::string o = "'";
@@ -668,11 +672,19 @@ static void boot_flow(Instance* I) {
   }
   std::string kernel = g_home + "/system/kernel", initrd = g_home + "/system/initrd.img",
               sysdisk = g_home + "/system/sysdisk.img";
+  // The software path boots on a 32-bit 1024x768 VESA mode (vga=789). The guest
+  // resolution must match that mode: a guest that asks for another size starts a
+  // DRM mode set for a mode the frame buffer does not have, and some boots then
+  // hang after the boot logo. The KVM path keeps its 16-bit vga=788 and the size
+  // the instance asked for.
+  std::string guest_size = renderer == "software"
+                               ? "1024x768"
+                               : std::to_string(I->width) + "x" + std::to_string(I->height);
   std::string append = "root=/dev/ram0 androidboot.hardware=android_x86_64 SRC= DATA=vda SETUPWIZARD=0 "
                        "console=ttyS0 androidboot.console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm "
                        "androidboot.selinux=permissive " +
                        std::string(renderer == "software" ? "vga=789 " : "vga=788 ") +
-                       std::to_string(I->width) + "x" + std::to_string(I->height);
+                       guest_size;
   // Extra guest kernel parameters for a diagnosis run: SL_EXTRA_APPEND="loglevel=8".
   if (const char* extra = getenv("SL_EXTRA_APPEND")) {
     if (*extra) {
@@ -834,6 +846,20 @@ static void boot_flow(Instance* I) {
   bool shell_ok = false;
   std::string serial_tail;
   const std::string serial_log = rd + "/serial.log";
+  // When a boot gives up, keep the end of the guest console output in the daemon
+  // log. That is the only place that shows which guest step stopped.
+  auto log_serial_tail = [&](const char* why) {
+    int64_t sz = file_size(serial_log);
+    if (sz <= 0) {
+      logmsg("[" + I->id + "] " + why + ": serial.log is empty");
+      return;
+    }
+    std::string t = read_file(serial_log);
+    if (t.size() > 600) t = t.substr(t.size() - 600);
+    for (char& c : t)
+      if (c == '\n' || c == '\r') c = ' ';
+    logmsg("[" + I->id + "] " + why + ": last console output: " + t);
+  };
   if (remaining_boot_ms() > 0 && sc.open_conn((int)std::min<int64_t>(10000, remaining_boot_ms()))) {
     // A newer guest (Android 11 on TCG) can take far longer than ten minutes to
     // reach the console prompt. Android 9 on TCG needed up to 37 minutes, so cap
@@ -983,7 +1009,7 @@ static void boot_flow(Instance* I) {
   int64_t serial_idle_since = now_ms();
   while (I->running && now_ms() < adb_end) {
     if (!qemu_alive()) { fail("qemu process exited during boot"); return; }
-    if (remaining_boot_ms() == 0) { timeout_failure(); return; }
+    if (remaining_boot_ms() == 0) { log_serial_tail("adb wait ended"); timeout_failure(); return; }
     I->adb.connect(I->serial_name(),
                    (int)std::min<int64_t>(20000, remaining_boot_ms()));
     std::string st = I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms()));
@@ -1017,7 +1043,10 @@ static void boot_flow(Instance* I) {
   }
   if (!I->running) return;
   if (!adb_ok) {
-    if (remaining_boot_ms() == 0) timeout_failure();
+    if (remaining_boot_ms() == 0) {
+      log_serial_tail("adb did not come online in time");
+      timeout_failure();
+    }
     else fail("adb did not connect (guest network not responding)");
     return;
   }
@@ -1025,7 +1054,7 @@ static void boot_flow(Instance* I) {
   // Wait for boot completion.
   int64_t boot_end = std::min(now_ms() + 5400000, I->boot_deadline_ms);
   while (I->running && now_ms() < boot_end) {
-    if (remaining_boot_ms() == 0) { timeout_failure(true); return; }
+    if (remaining_boot_ms() == 0) { log_serial_tail("boot wait ended"); timeout_failure(true); return; }
     if (check_renderer_logs()) return;
     auto r = I->adb.shell("getprop sys.boot_completed",
                           (int)std::min<int64_t>(30000, remaining_boot_ms()));
@@ -1046,7 +1075,10 @@ static void boot_flow(Instance* I) {
   }
   if (!I->running) return;
   if (!I->boot_completed) {
-    if (remaining_boot_ms() == 0) timeout_failure(true);
+    if (remaining_boot_ms() == 0) {
+      log_serial_tail("boot did not complete in time");
+      timeout_failure(true);
+    }
     else fail("boot did not complete in time");
     return;
   }
