@@ -788,7 +788,12 @@ static void boot_flow(Instance* I) {
     return true;
   };
   logmsg("[" + I->id + "] starting qemu (" + accel + ", " + gpu + ", " + std::to_string(I->cpus) + " vcpu, " +
-         std::to_string(I->mem_mb) + " MB)");
+         std::to_string(I->mem_mb) + " MB, cpu " + (kvm ? host_cpu : cpu_model) + ")");
+  {
+    std::string cmd;
+    for (const auto& a : argv) { if (!cmd.empty()) cmd += ' '; cmd += a; }
+    write_file(rd + "/qemu.cmd", cmd + "\n");
+  }
   qemu_started = true;
   auto qr = run(argv, (int)std::min<int64_t>(30000, remaining_boot_ms()));
   if (remaining_boot_ms() == 0) {

@@ -18,6 +18,12 @@ Every release here is a beta. Download the newest beta tarball from the
   overrides the model. Under KVM the host CPU is kept only on a real Intel host.
 - Fixed: the old boot-time `/proc/cpuinfo` mount is gone. Houdini wants x86 host
   information there, and the mount showed it ARM data instead.
+- Added: the daemon writes the full QEMU command line to
+  `data/instances/<id>/qemu.cmd` and names the CPU model in the `starting qemu`
+  log line, so you can see which CPU the guest got.
+- Added: README section "When an ARM app still does not start", which names the
+  `GenuineIntel` check, the `0x00010002` error, and how to check and override the
+  CPU model with `STACKLINUX_QEMU_CPU`.
 - Fixed: the app step could hang for its whole 30 minutes. `am start -W` waits
   for the first frame, and an app that dies on launch never answers it. The
   launch is now limited to 90 s, so the step always moves on.
