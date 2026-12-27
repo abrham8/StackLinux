@@ -558,6 +558,25 @@ fetches it from the upstream project at run time. ARM app support is not tested
 end to end yet, so check `/dev/console`, `adb shell getprop
 ro.dalvik.vm.native.bridge` and `logcat | grep -i nativebridge` after a boot.
 
+#### When an ARM app still does not start
+
+Houdini from ChromeOS checks the CPU for `GenuineIntel`. When it sees another
+vendor, it says
+`Initialize library(version: ...)... failed(0x00010002)` and refuses to start.
+Then the linker refuses every ARM library of the app:
+`dlopen failed: ... has unexpected e_machine: 183`.
+
+The daemon gives the guest an Intel CPU model, so this check passes. Two things
+to check when the error still comes back:
+
+- `adb shell cat /proc/cpuinfo | head -3` must show `GenuineIntel`.
+- `grep -o '\-cpu [^ ]*' data/instances/<id>/qemu.cmd` shows the model that the
+  daemon used. `STACKLINUX_QEMU_CPU` overrides it: set it before you start the
+daemon, for example `STACKLINUX_QEMU_CPU=Skylake-Client bash bin/stacklinuxd`.
+
+Under KVM the daemon keeps the host CPU, and only when the host is a real
+Intel CPU. On an AMD host it uses an Intel model too.
+
 ### Try another Android image
 
 The default guest is Android-x86 9.0-r2 (API 28). The Android 11 libndk bundle
