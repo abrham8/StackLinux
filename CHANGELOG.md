@@ -18,6 +18,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the display stream no longer falls back to slow screen grabs on a slow
+  guest for a small hiccup. The stall check now waits four times the average
+  frame gap (at least 5 s, at most 30 s) before it restarts the stream. A guest
+  without KVM can take many seconds per frame, and the old fixed 5 s limit
+  restarted a stream that was only slow.
 - Fixed: the boot check now gives Termux its setup files from the host instead of
   the guest's slow network. Run 43 pushed the 36 MB bootstrap zip in 50 s, but
   the guest `tar` is toybox tar and read no gzip (`invalid tar format`), so the
