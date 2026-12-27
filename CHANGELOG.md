@@ -18,6 +18,15 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: on a software host (no KVM) the display no longer starts the scrcpy
+  video stream. The stream stalled within seconds, and the scrcpy jar push on
+  restart wedged the adb link for the rest of the run (boot checks 55, 56, 57
+  all lost adb right after the first stall). Frames now come straight from the
+  QEMU frame buffer. A host with KVM keeps the video stream.
+- Fixed: a stuck host adb server is now restarted. When the device stays
+  offline after three reconnect tries, the daemon restarts the adb server and
+  tries again, instead of logging "adb transport lost" forever.
+
 - Fixed: on the software display path the guest was asked for an 800x600 screen
   while the frame buffer ran the 1024x768 VESA mode, so the guest did a mode
   set for a mode it did not have and could freeze on the boot logo. The guest

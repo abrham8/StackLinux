@@ -1128,6 +1128,7 @@ static void boot_flow(Instance* I) {
   I->disp_thr = std::thread(display_flow, I);
   I->tick_thr = std::thread(tick_flow, I);
   // Watchdog: detect a dead QEMU process, keep adb alive and reinitialise input.
+  int adb_lost = 0;
   while (I->running) {
     sleep(6);
     if (!I->running) break;
@@ -1149,10 +1150,24 @@ static void boot_flow(Instance* I) {
       break;
     }
     if (I->adb.state() != "device") {
+      ++adb_lost;
+      // A wedged host adb server keeps answering for the transport and never
+      // brings the device back online. Start it again before reconnecting.
+      if (adb_lost == 3) {
+        logmsg("[" + I->id + "] adb server is stuck; restarting it");
+        I->adb.kill_server();
+        I->adb.start_server();
+      }
+      if (adb_lost > 3 && adb_lost % 20 == 0) {
+        logmsg("[" + I->id + "] adb still offline after " + std::to_string(adb_lost) + " tries; restarting the adb server again");
+        I->adb.kill_server();
+        I->adb.start_server();
+      }
       logmsg("[" + I->id + "] adb transport lost, reconnecting");
       I->adb.connect(I->serial_name());
       sleep(1);
       if (I->adb.state() == "device") {
+        adb_lost = 0;
         std::lock_guard<std::mutex> lk(I->input_mu);
         I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
                       rd + "/scrcpy.log");
@@ -1644,7 +1659,12 @@ static void screencap_loop(Instance* I) {
 
 static void display_flow(Instance* I) {
   const char* env = getenv("SL_DISPLAY");
-  std::string pref = (env && *env) ? env : "stream";
+  const bool explicit_pref = env && *env;
+  std::string pref = explicit_pref ? env : "stream";
+  // Without KVM the guest is too slow to encode a video stream: the scrcpy stream
+  // stalls within seconds, and the jar re-push on restart wedges the adb link for
+  // the rest of the run. Read frames from the QEMU framebuffer instead.
+  if (!explicit_pref && I->accel_used == "tcg") pref = "screencap";
   bool decoder_limit_logged = false;
   auto log_decoder_limit = [&](int active, int maximum) {
     if (decoder_limit_logged) return;
@@ -1722,7 +1742,9 @@ static void display_flow(Instance* I) {
   set_display_path(I, "screencap");
   set_decode_mode(I, "none");
   logmsg("[" + I->id + "] display path: screencap" +
-         (pref == "screencap" ? std::string(" (SL_DISPLAY=screencap)") : std::string(" (fallback)")));
+         (explicit_pref ? std::string(" (SL_DISPLAY=screencap)") :
+          I->accel_used == "tcg" ? std::string(" (software host, no video stream)") :
+                                   std::string(" (fallback)")));
   screencap_loop(I);
 }
 
