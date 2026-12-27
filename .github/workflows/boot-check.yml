@@ -51,6 +51,9 @@ on:
       app_wait_minutes:
         description: Minutes to let the app draw before the screenshot (0 = 0)
         default: "0"
+      termux_bootstrap_url:
+        description: Bootstrap zip to push into com.termux (empty = let the app download it)
+        default: ""
 
 jobs:
   boot:
@@ -447,6 +450,46 @@ jobs:
           adb -s "$SERIAL" shell ps -A 2>/dev/null > logs/app-ps.txt || true
           grep -i "${PKG}" logs/app-ps.txt | tee -a logs/app-launch.txt || true
           adb -s "$SERIAL" shell dumpsys activity activities > logs/app-activity.txt 2>/dev/null || true
+          # Proof that the app process runs through the ARM layer. Do it now,
+          # before any waiting: the app's own libraries load at startup, so the
+          # proof does not need the app to be set up first. /proc/<pid>/maps of
+          # another app is not readable by the shell user, so ask as the app's
+          # own user (the debug APK allows run-as).
+          APID="$(cat logs/app-pid.txt)"
+          {
+            echo "=== maps as the app user"
+            timeout 60 adb -s "$SERIAL" shell run-as com.termux sh -c 'echo maps:; grep -c houdini /proc/self/maps 2>/dev/null; grep houdini /proc/self/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/self/cmdline 2>/dev/null; echo' 2>&1 || true
+            echo "=== maps as the shell user (pid $APID)"
+            timeout 60 adb -s "$SERIAL" shell "echo maps:; grep -c houdini /proc/$APID/maps 2>/dev/null; grep houdini /proc/$APID/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/$APID/cmdline 2>/dev/null; echo" 2>&1 || true
+          } | tee logs/app-arm-proof.txt || true
+          # Termux downloads its bootstrap inside the guest, and on a guest with
+          # no KVM that download is very slow (56 KB after 25 min in run 42).
+          # Take the same zip on the host and push it into the app instead, so
+          # the shell is ready in a minute.
+          BOOT_URL="${{ inputs.termux_bootstrap_url }}"
+          PREFIX_OK=no
+          if [ "$PKG" = "com.termux" ] && [ -n "$BOOT_URL" ]; then
+            echo "pushing the termux bootstrap from the host" | tee -a logs/app-bootstrap.txt
+            if timeout 300 curl -fsSL "$BOOT_URL" -o /tmp/termux-bootstrap.zip; then
+              ls -l /tmp/termux-bootstrap.zip | tee -a logs/app-bootstrap.txt
+              if timeout 300 adb -s "$SERIAL" push /tmp/termux-bootstrap.zip /data/local/tmp/termux-bootstrap.zip 2>&1 | tee -a logs/app-bootstrap.txt; then
+                timeout 60 adb -s "$SERIAL" shell chmod 644 /data/local/tmp/termux-bootstrap.zip 2>&1 | tee -a logs/app-bootstrap.txt || true
+                timeout 300 adb -s "$SERIAL" shell run-as com.termux sh -c 'cd files && tar xzf /data/local/tmp/termux-bootstrap.zip' 2>&1 | tee -a logs/app-bootstrap.txt || true
+              fi
+            else
+              echo "could not download the bootstrap from $BOOT_URL" | tee -a logs/app-bootstrap.txt
+            fi
+            if timeout 60 adb -s "$SERIAL" shell run-as com.termux test -x files/usr/bin/bash 2>/dev/null; then
+              echo "termux prefix ready from the pushed bootstrap" | tee -a logs/app-bootstrap.txt
+              PREFIX_OK=yes
+            fi
+            timeout 60 adb -s "$SERIAL" shell run-as com.termux du -sh files 2>&1 | tee -a logs/app-bootstrap.txt || true
+            # Start the app again so it opens a shell on the prefix that is there.
+            adb -s "$SERIAL" shell am force-stop com.termux >/dev/null 2>&1 || true
+            sleep 3
+            timeout 90 adb -s "$SERIAL" shell am start -n "$COMP" >/dev/null 2>&1 || true
+            sleep 10
+          fi
           # The cloud runner has no GPU, so the first frame can take a while and
           # screencap can come back all black. Wait as long as the dispatch asks,
           # then take up to 8 shots 20 s apart and keep the brightest one.
@@ -455,11 +498,14 @@ jobs:
           # chooser instead of the app. Pick a home app when the image has one.
           HOME_COMP="$(adb -s "$SERIAL" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tr -d '\r' | tail -1)"
           echo "home component: ${HOME_COMP:-none}" | tee -a logs/app-bootstrap.txt
-          if echo "$HOME_COMP" | grep -q '/'; then
+          # The resolver is not a home app and set-home-activity refuses it
+          # ("cannot be home on user 0"), so only set a real component.
+          if echo "$HOME_COMP" | grep -q '/' && ! echo "$HOME_COMP" | grep -q 'ResolverActivity'; then
             timeout 60 adb -s "$SERIAL" shell cmd package set-home-activity "$HOME_COMP" 2>&1 | tee -a logs/app-bootstrap.txt || true
           fi
           WAIT_MIN="${STACKLINUX_APP_WAIT_MINUTES:-0}"
           case "$WAIT_MIN" in ''|*[!0-9]*) WAIT_MIN=0 ;; esac
+          if [ "$PREFIX_OK" = yes ]; then WAIT_MIN=0; fi
           if [ "$WAIT_MIN" -gt 0 ]; then
             echo "waiting up to $WAIT_MIN min for the app to draw and for the first run setup to end"
             # Termux finishes its bootstrap after the window is up, and the
@@ -487,7 +533,14 @@ jobs:
             adb -s "$SERIAL" shell run-as com.termux du -sh files 2>&1 | tee -a logs/app-bootstrap.txt || true
           fi
           BEST=0
+          SHOT_START=$(date +%s)
           for shot in 1 2 3 4 5 6 7 8; do
+            # Keep the whole step inside its own time limit even when the guest
+            # is slow: 20 s between shots and at most 8 shots.
+            if [ $(( $(date +%s) - SHOT_START )) -ge 300 ]; then
+              echo "stopping the shots after 5 min" | tee -a logs/app-screen.txt
+              break
+            fi
             sleep 20
             # Keep the app on top: a dialog or the launcher can take the focus
             # while the bootstrap runs, and the shot would show that instead.
@@ -498,12 +551,18 @@ jobs:
               timeout 60 adb -s "$SERIAL" shell am start -n "$COMP" >/dev/null 2>&1 || true
               sleep 5
             fi
-            if adb -s "$SERIAL" exec-out screencap -p > "logs/app-screen-${shot}.png" 2>/dev/null && [ -s "logs/app-screen-${shot}.png" ]; then
+            # screencap can hang on a loaded guest, so bound every call.
+            if timeout 90 adb -s "$SERIAL" exec-out screencap -p > "logs/app-screen-${shot}.png" 2>/dev/null && [ -s "logs/app-screen-${shot}.png" ]; then
               MEAN="$(convert "logs/app-screen-${shot}.png" -colorspace Gray -format '%[fx:mean]' info: 2>/dev/null || echo 0)"
               echo "app screen shot $shot mean brightness: $MEAN" | tee -a logs/app-screen.txt
               if awk -v a="$MEAN" -v b="$BEST" 'BEGIN{exit !(a>b)}'; then
                 BEST="$MEAN"
                 cp "logs/app-screen-${shot}.png" logs/app-screen.png
+              fi
+              # A lit screen means the app drew; no need for the rest.
+              if awk -v a="$MEAN" 'BEGIN{exit !(a>0.45)}'; then
+                echo "screen is lit at shot $shot; stopping early" | tee -a logs/app-screen.txt
+                break
               fi
             else
               echo "app screen shot $shot failed"
@@ -537,16 +596,6 @@ jobs:
             exit 1
           fi
           echo "the app is running" | tee -a logs/app-launch.txt
-          # Proof that the app process runs through the ARM layer.
-          APID="$(cat logs/app-pid.txt)"
-          # /proc/<pid>/maps of another app is not readable by the shell user,
-          # which is why the proof came back empty. Ask as the app's own user.
-          {
-            echo "=== maps as the app user"
-            adb -s "$SERIAL" shell run-as com.termux sh -c 'echo maps:; grep -c houdini /proc/self/maps 2>/dev/null; grep houdini /proc/self/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/self/cmdline 2>/dev/null; echo' 2>&1 || true
-            echo "=== maps as the shell user (pid $APID)"
-            adb -s "$SERIAL" shell "echo maps:; grep -c houdini /proc/$APID/maps 2>/dev/null; grep houdini /proc/$APID/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/$APID/cmdline 2>/dev/null; echo" 2>&1 || true
-          } | tee logs/app-arm-proof.txt || true
 
       - name: Own window check
         env:
