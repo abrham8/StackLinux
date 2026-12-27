@@ -18,6 +18,15 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: on the software display path the guest was asked for an 800x600 screen
+  while the frame buffer ran the 1024x768 VESA mode, so the guest did a mode
+  set for a mode it did not have and could freeze on the boot logo. The guest
+  now gets the same 1024x768 size as the frame buffer. The KVM path is
+  unchanged.
+- Fixed: a boot timeout no longer leaves the reason unknown. `daemon.out` keeps
+  its last lines (stderr is flushed), and the daemon writes the last 600 bytes of
+  the guest console to the instance log, so the step where the guest stopped is
+  kept. The boot check uploads `data/daemon.log` too.
 - Fixed: a dead adb link no longer stalls the whole session. Pushing the screen
   stream server used to wait up to 240 s per attempt, so a guest whose adb link
   was already bad kept the daemon busy for about 12 minutes and then lost the
