@@ -1,1 +1,593 @@
-x
+# StackLinux
+
+StackLinux is a Linux desktop app player and gaming emulator for Android
+apps. It runs an Android x86_64 system in a QEMU virtual machine and shows
+it in a window on your Linux desktop.
+
+This project is in beta. The basic demo works (boot Android, open one app,
+use keyboard and mouse), but it is not ready for regular gaming use yet.
+
+## Download the beta
+
+The current beta is **StackLinux beta 0.1.10**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.10-beta>
+
+There are two files. Pick one.
+
+**AppImage.** One file that holds StackLinux, QEMU and Xvfb:
+
+```sh
+chmod +x StackLinux-v0.1.10-beta-x86_64.AppImage
+./StackLinux-v0.1.10-beta-x86_64.AppImage
+```
+
+The first run unpacks it into `~/.local/share/stacklinux/appimage/`. It needs
+FUSE to mount itself; without FUSE add `--appimage-extract-and-run`. The Android
+image is still a separate download. It runs on Debian 12 and newer (glibc 2.35+).
+
+SHA-256: `5c4005e9538ccdc43638cf8eff3cf672047b854add04b7a0b79c98bb1ccba13e`
+
+**Tarball.** Download `stacklinux-beta-20261226.tar.gz`, unpack it and follow
+`RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
+setup. The package also carries the source, so the self test and a rebuild work
+inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
+glibc 2.35, the same as the AppImage.
+
+SHA-256: `624730455e13fea24d09721c62e149c2d99d5f81150bc8c1fe11b50b20119033`
+
+Check that this download section matches the real release and the file:
+
+```sh
+bash scripts/check-release.sh             # newest beta release, downloads the asset
+bash scripts/check-release.sh v0.1.10-beta  # one tag
+bash scripts/check-release.sh --dry-run   # README checks only, no network
+```
+
+It compares the tag, the asset name, the size and the SHA-256 with GitHub,
+and fails when the README is out of date. CI runs it on every push to `main`.
+
+## Quick start
+
+Install StackLinux and start the demo:
+
+```sh
+bash scripts/install.sh
+bash scripts/beta-demo.sh
+```
+
+Add and launch an APK in the default `beta` instance:
+
+```sh
+bash scripts/add-app.sh /path/to/game.apk
+```
+
+Choose another instance or supply its package name explicitly with
+`--instance <id>` and `--package <name>`. Use
+`bash scripts/install.sh --skip-image` to prepare the tools without
+downloading the Android image.
+
+Check the whole beta in one command (boot, frame rate, own window):
+
+```sh
+bash scripts/verify-beta.sh                # boot, measure, open Settings in its own window
+bash scripts/verify-beta.sh --apk game.apk # the same, plus install and open the game
+```
+
+It starts the daemon when it is not running, waits for the instance to boot,
+measures the display frame rate, opens one app in its own desktop window and
+writes `logs/verify-beta.json`. It exits 0 when every check passed.
+
+The frame rate is measured after a 3 second warm-up, because the first frames
+right after boot are slow. `--bench <seconds>` sets the measured window (default
+10).
+
+## What works now
+
+- Android 9 (Android-x86 9.0-r2, x86_64, API 28) boots in QEMU.
+- One Android app can be launched and shown in one host window
+  (`build/stacklinux-viewer`, an X11 window).
+- The host window mirrors the Android screen, like scrcpy. The daemon
+  receives the scrcpy H.264 video stream and decodes it in real time with the
+  host `ffmpeg` program (raw RGBA frames over pipes, no disk writes). If the
+  stream stops or `ffmpeg` exits, it attempts to restart the stream up to
+  three times before falling back automatically to `adb exec-out screencap`.
+  Keyboard, mouse and touch input go through the scrcpy control connection.
+  Pick the path with `SL_DISPLAY=stream|screencap`; `/api/status` and instance
+  summaries report the active `display_path`, `decode_mode` (`software`,
+  `vaapi` or `none`), `display_error`, and `display_restarts`.
+- The daemon also publishes each frame in a POSIX shared-memory ring (two
+  slots, header with magic, version, size and sequence number, named per port
+  and instance). The viewer mmaps it and renders each new frame as fast as the
+  pipeline produces it, with no HTTP poll gate. It blits with XShm
+  (`XShmPutImage`) when MIT-SHM is available, otherwise with `XPutImage`. It
+  scales only when the window size differs from the frame size. If shared
+  memory or XShm is unavailable, the viewer falls back to the HTTP `/frame`
+  endpoint. The window title shows the visible fps and transport (`shm` or
+  `http`).
+- Key mapping works: host keys map to taps, swipes, D-pad, mouse-look
+  aiming, skillshots, macros and gamepad buttons.
+- Click **Keymap** (or press F2) in the running viewer to add, move, resize and bind controls; profiles are saved per package in `~/.config/stacklinux/keymaps/`.
+- The daemon watches the QEMU process. If QEMU dies, the instance is marked
+  offline and can be started again.
+- On a compatible Linux desktop, the daemon can use Waydroid for a shared-kernel
+  Android session and launch apps in separate desktop windows.
+
+## Requirements
+
+For the demo to run at all:
+
+- A Linux PC.
+- `bash`, `python3`, `curl` and a C++17 compiler (`g++`) for setup and build.
+- An X11 display, or no display at all: without `DISPLAY` the demo starts a
+  virtual display with Xvfb (`scripts/start-xvfb.sh`).
+
+The launcher uses Xft and fontconfig for smooth text when their development
+files are installed (`libxft-dev` and `libfontconfig1-dev` on Debian/Ubuntu).
+They are optional: without them, it builds with the core X11 text renderer.
+
+The `ffmpeg` command (package `ffmpeg` on Debian/Ubuntu) is optional and only
+needed at run time for the fast display stream (about 80 fps at 800x600 on
+the reported laptop, against about 10 fps for screencap). The build needs no
+libavcodec headers. Without `ffmpeg` the daemon logs the reason and uses the
+screencap fallback. `SL_DECODE=auto|software|vaapi` selects the stream decoder
+(default `auto`): auto and `software` use the software decoder (software was
+faster than VAAPI on the test laptop); `vaapi` requests hardware decode when
+ffmpeg advertises it and `/dev/dri/renderD128` exists, then retries with
+software decoding if VAAPI fails. `SL_FFMPEG_THREADS=auto|1|2` selects the
+ffmpeg decoder thread count (default `auto`).
+
+The X11 viewer uses MIT-SHM (`libXext`/`libXext-dev`, header
+`X11/extensions/XShm.h`) when present for faster blits. The build scripts use
+the bundled toolchain copy when available; without the header the viewer
+still builds and uses `XPutImage`.
+
+For usable speed:
+
+- `/dev/kvm` readable and writable (KVM CPU acceleration, from the
+  `kvm_intel` or `kvm_amd` kernel module). Without it, QEMU uses software
+  CPU emulation (TCG) and boot takes minutes.
+- A GPU render node at `/dev/dri/renderD128` (for example from Mesa) for the
+  `virtio-vga-gl` display. Without it, the guest uses the software 2D
+  adapter (`vmware-svga`).
+- On QEMU builds without `virtio-vga-gl`, StackLinux uses the software renderer automatically.
+
+Setup needs no root and puts everything in `.toolchain/` and `data/`.
+
+## Check your machine first
+
+`scripts/check-host.sh` prints one line per thing StackLinux needs (KVM, GPU,
+X11, build tools, disk, binder, lxc, waydroid) and says which mode this host
+can run. It changes nothing.
+
+```sh
+bash scripts/check-host.sh           # full report
+bash scripts/check-host.sh --quiet   # only the problems and the verdict
+```
+
+It exits 0 when the QEMU demo can start and 1 when something must be fixed
+first, so a setup script can call it before doing any work.
+
+## Reporting a problem
+
+Run `bash scripts/collect-logs.sh` and attach the generated archive to your
+bug report. Daemon and instance logs rotate at 8 MB by default; set
+`SL_LOG_MAX_MB` to change the limit. A running child may keep writing to its
+already-open file descriptor after rotation; renaming and recreating the path
+keeps those writes working while new opens use the fresh log.
+
+## Setup
+
+The scripts in this repo have no executable bit set in git, so run them
+with `bash`:
+
+```sh
+bash scripts/setup.sh
+```
+
+This downloads the toolchain and the Android 9 image, builds the daemon
+(`build/stacklinuxd`) and the viewer (`build/stacklinux-viewer`), and puts
+everything under `.toolchain/` and `data/`. Interrupted Android image downloads
+resume on the next setup run and are checksum-verified before extraction. To
+skip the Android image download and build (for example if `data/system/` is
+already prepared):
+
+```sh
+bash scripts/setup.sh --skip-image
+```
+
+## Run the demo
+
+```sh
+bash scripts/beta-demo.sh
+```
+
+This starts the daemon if needed, creates and boots an instance named
+`beta`, launches the Settings app (`com.android.settings`), and opens the
+host window. Open the launcher hub with `build/stacklinux-launcher`.
+To launch a different app instead:
+
+```sh
+bash scripts/beta-demo.sh <package-name>
+```
+
+The `--port` flag wins over `SL_PORT`.
+
+Environment variables: `SL_PORT` (default `19400`), `SL_DISPLAY` for the
+daemon display path (`stream` or `screencap`, default `stream`), `SL_DECODE`
+(`auto`, `software`, `vaapi`), `SL_FFMPEG_THREADS` (`auto`, `1`, `2`),
+`SL_MAX_DECODERS` (default half the online CPU cores, at least 1 and at most 8),
+`SL_CPUS`, `SL_MEM` (MB), `SL_RENDERER` (`auto`, `virgl`, `virtio`, `software`).
+Without
+`/dev/kvm` or a GPU node the script warns and still runs in software mode.
+The demo script uses `SL_DISPLAY` as the X display only when it is not
+`stream` or `screencap` (old default `:99`); otherwise it uses `DISPLAY`.
+
+By hand:
+
+```sh
+bash bin/stacklinuxd                                # daemon on 127.0.0.1:19400
+curl -s http://127.0.0.1:19400/api/status           # check it is up
+DISPLAY=:0 build/stacklinux-viewer --instance beta
+```
+
+Stop an instance: `curl -s -X POST http://127.0.0.1:19400/api/instances/beta/stop`
+
+## Own window
+
+Own-window mode works with both QEMU and Waydroid. Enable it in the launcher,
+select an installed app, then use **Own window** to open a separate resizable
+desktop window. QEMU windows show the instance screen and remember their size
+and position per package in `~/.config/stacklinux/config.json`.
+
+## Start a game from the desktop
+
+Create a desktop-menu entry for an installed app with
+`bash scripts/make-shortcut.sh <instance> <package> [label]`, or use
+**Create desktop shortcut** in the launcher's instance menu. The shortcut
+starts the app in its own StackLinux window. Use `--list` to show StackLinux
+entries or `--remove <instance> <package>` to remove one. The underlying
+launcher is also available directly:
+
+```sh
+bash scripts/own-window.sh [--port <port>] [--wait <seconds>] <instance> <package>
+```
+
+It waits up to 60 seconds by default for the instance to finish booting and
+uses daemon port `19400` by default.
+
+## Daemon HTTP API
+
+The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
+`http://127.0.0.1:<port>` (default `19400`). Most responses are JSON.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances, and active `display_path`, `decode_mode`, `display_error` and `display_restarts` |
+| `GET /api/instances` | List instances |
+| `POST /api/instances` | Create an instance (`id`, `cpus`, `mem_mb`, `renderer`, ...) |
+| `GET /api/instances/:id` | One instance and its runtime state |
+| `DELETE /api/instances/:id` | Delete an instance |
+| `POST /api/instances/:id/start` / `stop` | Start or stop the instance |
+| `POST /api/instances/:id/config` | Change settings (cpu, memory, size, renderer, keymap) |
+| `POST /api/instances/:id/clone` | Copy an instance and its data disk |
+| `GET /api/instances/:id/frame?format=png` | Current screen frame (RGBA by default, PNG with `format=png`) |
+| `POST /api/instances/:id/screenshot` | Save a PNG screenshot on the host |
+| `GET /api/instances/:id/apps` / `packages` | Installed apps/packages in the guest |
+| `POST /api/instances/:id/launch` | Launch an app, body `{"package":"..."}` |
+| `POST /api/instances/:id/own-window` | Open a QEMU app viewer, body `{"package":"...","label":"..."}` |
+| `GET /api/instances/:id/window` | Focused app window and freeform state |
+| `POST /api/instances/:id/freeform` | Enable freeform windows in the guest |
+| `POST /api/instances/:id/input` | Inject touch/key/text input |
+| `GET /api/instances/:id/keymap/state` | Active keymap and aim state |
+| `POST /api/instances/:id/keymap/assign` | Assign a keymap by name |
+| `GET /api/keymaps` | List keymap profiles |
+| `GET` / `PUT` / `DELETE /api/keymaps/:name` | Read, save or delete a keymap profile |
+| `POST /api/instances/:id/install` | Install an APK in the guest |
+| `POST /api/upload` | Upload a file to the host data folder |
+| `GET /api/instances/:id/files` | List shared host files, or guest files with `?dir=guest` |
+| `POST /api/instances/:id/files/push` / `pull` | Copy files to/from the guest |
+| `POST /api/instances/:id/record/start` / `stop` | Record the guest screen to a host `.mp4` |
+| `GET` / `POST /api/instances/:id/gps` | Read or set the mocked GPS position |
+| `GET` / `POST /api/instances/:id/root` | Check or toggle `adb root` |
+| `POST /api/bench` | Run a short benchmark on an instance |
+| `GET /api/benchmarks` | Past benchmark results |
+| `GET /api/logs?lines=120` | Recent daemon log lines |
+| `POST /api/shutdown` | Stop all instances and exit the daemon |
+
+`/api/status` includes these display fields at the top level and in every
+instance summary. For example:
+
+```json
+{
+  "display_path": "stream",
+  "decode_mode": "software",
+  "display_error": "",
+  "display_restarts": 0,
+  "instances": [
+    {
+      "display_path": "stream",
+      "decode_mode": "software",
+      "display_error": "",
+      "display_restarts": 0
+    }
+  ]
+}
+```
+
+`display_error` is empty while the display is healthy; during recovery or
+after fallback it explains the most recent stream failure. `display_restarts`
+counts stream restart attempts for the current instance run.
+
+New instances use the detected backend by default. Pass `"backend":"qemu"` or
+`"backend":"waydroid"` to `POST /api/instances` to select one explicitly; the
+backend is included in instance summaries and can be changed while stopped.
+Older saved instances remain on QEMU.
+
+## Display benchmark
+
+With the Android system image and QEMU toolchain installed, run
+`sh scripts/bench-display.sh` to start an isolated daemon and measure one
+800x600 and one 1280x720 QEMU instance for 20 seconds each after startup.
+The report includes daemon frame rate, average and p95 frame time, active
+decoder, selected thread count, and daemon/ffmpeg CPU time. Use `--quiet` for
+one result line per resolution. `SL_BENCH_SECONDS` and `SL_BENCH_PORT` override
+the sample duration and daemon port. Compare software thread settings with,
+for example,
+`SL_DECODE=software SL_FFMPEG_THREADS=1 sh scripts/bench-display.sh`.
+
+## Fast mode (waydroid)
+
+Waydroid runs Android in a Linux container and shares the host kernel and GPU.
+The daemon probe selects it only when Waydroid, LXC, a binder device/module, a
+GPU render node, and an active Wayland or X11 session are available. Otherwise
+new instances use the existing QEMU backend.
+
+On a supported Debian/Ubuntu desktop, install and initialize Waydroid:
+
+```sh
+sudo apt install waydroid
+sudo waydroid init -s GAPPS
+```
+
+The kernel must provide `binder_linux` (typically `CONFIG_ANDROID_BINDER_IPC`
+and binderfs); check that `/dev/binder`, `/dev/hwbinder`, and `/dev/vndbinder`
+or binderfs devices are present. A DRM render node such as
+`/dev/dri/renderD128`, LXC, and a logged-in Wayland or X11 desktop are also
+required. The daemon sets `persist.waydroid.multi_windows` to `true` when the
+Waydroid session starts, allowing apps to appear as separate resizable desktop
+windows. Run the daemon with the permissions required to start and stop the
+Waydroid container.
+
+For ARM-only apps, the optional helper installs libndk translation using
+[casualsnek/waydroid_script](https://github.com/casualsnek/waydroid_script):
+
+```sh
+bash scripts/waydroid-setup.sh
+```
+
+## redroid alternative
+
+redroid is another container-based option, but is currently a manual Docker
+path rather than a daemon-managed backend. It requires binder devices and a
+host GPU render node:
+
+```sh
+docker run -d --name redroid --privileged \
+  -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
+  -v /dev/vndbinder:/dev/vndbinder -v /dev/dri:/dev/dri \
+  -p 5555:5555 redroid/redroid:11.0.0-latest \
+  androidboot.redroid_gpu_mode=host
+```
+
+## Project layout
+
+- `daemon/` — the `stacklinuxd` daemon and its HTTP API.
+- `launcher/stacklinux-launcher.cpp` — the X11 launcher hub for instances and apps.
+- Launcher design based on AndroidBox by Wolklaw, MIT.
+- `viewer/stacklinux-viewer.cpp` — the X11 host window.
+- `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
+- `scripts/make-shortcut.sh` — create, list or remove desktop-menu shortcuts.
+- `scripts/own-window.sh` — open an installed app in its own window.
+- `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096; frame rate is measured after a warm-up, `--bench <seconds>` default 10).
+- `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
+- `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256); `--dry-run` and `--asset <file>` supported.
+- `scripts/setup.sh` — rootless setup and build.
+- `scripts/beta-demo.sh` — one-command demo.
+- `scripts/start-xvfb.sh` — starts a virtual X display when there is no desktop.
+- `scripts/experiments/` — older QEMU boot scripts, kept for debugging.
+- `tools/` — helper scripts (deb fetcher, serial console, QMP).
+
+## Troubleshooting
+
+- **The daemon crashed while an instance was running.** Stale QEMU and scrcpy
+  decoder processes and their runtime sockets are cleaned up automatically on
+  the next daemon start.
+- **The game window is slow (a few frames per second).** Check the `display_path`
+  field of `GET /api/status` and of the instance summary. `stream` is the fast
+  path and needs `ffmpeg` on `PATH`; `screencap` means the fast path failed and
+  the daemon fell back. Force it with `SL_DISPLAY=stream` or
+  `SL_DISPLAY=screencap`. The daemon log names the decode error. Compare two
+  settings with `sh scripts/bench-display.sh`.
+- **Some instances use screencap while others use the stream.** The daemon
+  limits ffmpeg children with `SL_MAX_DECODERS`. Its default is based on online
+  CPU cores because each software decoder competes for host CPU; set the
+  variable before starting the daemon to choose another budget.
+- **The display stream stops updating.** The daemon now restarts the stream
+  automatically when ffmpeg exits or frames stall, then falls back to
+  screencap after three failed restarts. `display_error` in the API explains
+  the current/recent display failure and is empty when healthy.
+- **A new instance stays at "starting".** The daemon picks a backend from the
+  host. Force the tested one with `scripts/verify-beta.sh --backend qemu`, or
+  pass `"backend": "qemu"` in the `POST /api/instances` body.
+- **Boot times out before ADB is available.** The instance changes to `error`
+  with a `boot_error` message. The overall boot deadline defaults to 30 minutes;
+  set `SL_BOOT_TIMEOUT_MS` (milliseconds) when starting the daemon to change it.
+- **ADB does not connect and the guest shows no shell prompt.** Some images
+  (Bliss OS 14) write logs on the serial line but never give a prompt, so the
+  daemon can not set the guest network up that way. `scripts/setup.sh` adds a
+  small network bootstrap to the image itself: `/system/etc/stacklinux-net.sh`
+  and the init service `/system/etc/init/stacklinux-net.rc`. The service starts
+  after Android's network stack and keeps `10.0.2.15/24`, the default route
+  through `10.0.2.2` and adb on port 5555 in place. It logs to
+  `/data/local/tmp/stacklinux-net.log` and prints one `SLNET` line a minute on
+  the serial console. Test that path on an image that does boot with
+  `SL_SKIP_NET_HELPER=1` (Boot check input `skip_net_helper=1`); the daemon then
+  keeps its hands off the guest network.
+- **The own-window request returns "viewer executable not found".** The daemon
+  looks for `bin/stacklinux-viewer` first, then `build/stacklinux-viewer`. Run
+  `make -C viewer` or `bash scripts/install.sh`.
+- **The daemon port is busy.** Start it with `bash bin/stacklinuxd --port 19450`
+  or set `SL_PORT=19450`. The flag wins over the variable.
+- **No desktop shortcut appears.** `scripts/make-shortcut.sh --list` shows what
+  exists, and the file belongs in `~/.local/share/applications`. Reboot the
+  desktop session or run `update-desktop-database` if the menu does not refresh.
+- **Boot is slow the first time.** Android compiles its bundled apps on first
+  boot. Killing QEMU by hand makes the next boot slower as well.
+
+## Known limits
+
+- Without KVM and a GPU, boot takes minutes and the display updates slowly.
+  With KVM the display stream reached about 80 fps at 800x600 and 37-38 fps at
+  1280x720 in a test laptop, and the viewer window showed 48-53 fps. The limit
+  is one ffmpeg H.264 decoder plus the guest software renderer. Instances beyond
+  the daemon's decoder budget fall back to screencap until a decoder slot frees.
+- Waydroid app start/stop and app launch are implemented but have not been
+  exercised on a real Linux desktop with a Waydroid installation. QEMU remains
+  the tested path in the current development environment.
+- ARM-only Android apps need the optional translation installation below **and
+  an Android 11 or newer guest**. The installer completes and verifies on the
+  Android 9 image, but the Android 11 libndk bundle uses 13 liblog/libbase
+  symbols that Android 9 does not export, so the native bridge never maps into
+  zygote and ARM apps (for example Roblox) crash on launch with
+  `UnsatisfiedLinkError`. The Android 11 image is the open item; x86 and x86_64
+  apps run today.
+- The launcher hub (`build/stacklinux-launcher`) needs a display. Per-app
+  windows work on QEMU and Waydroid; each QEMU app window keeps its own size
+  and position per package.
+- First boot is slow even with KVM (Android compiles bundled apps), and
+  killing QEMU by hand makes the next boot slower still.
+
+## ARM apps (libndk)
+
+The optional `scripts/install-libndk.sh` downloads Google's libndk translation
+prebuilt at install time and configures the Android guest to translate ARM
+native code on x86_64. The proprietary libndk binaries are **not included** in
+this repository; their redistribution may be restricted by their license.
+The installer uses the Android 11 bundle by default, based on the
+[casualsnek/waydroid_script libndk installer](https://github.com/casualsnek/waydroid_script/blob/main/stuff/ndk.py),
+and checks its upstream MD5 before installing.
+
+For a running QEMU guest, make sure `adb` is on `PATH` (or set
+`ANDROID_SERIAL`, for example `127.0.0.1:15558`), then run:
+
+```sh
+bash scripts/install-libndk.sh --dry-run
+bash scripts/install-libndk.sh
+# Reboot the guest after installation:
+bash scripts/install-libndk.sh --verify
+```
+
+The QEMU guest must support `adb root` and remounting `/system` read-write.
+Waydroid with overlay mounts can use the same installer:
+
+```sh
+sudo bash scripts/install-libndk.sh --target waydroid
+bash scripts/install-libndk.sh --target waydroid --verify
+```
+
+If Waydroid overlays are disabled, use
+[waydroid_script's documented libndk install](https://github.com/casualsnek/waydroid_script#install-libndk-arm-translation),
+which handles the mounted-image path. Verify with `--verify` once its guest
+is reachable using adb. `--dry-run` prints the selected bundle URL and planned
+operations without downloading or changing a guest.
+
+The installer and `--verify` also read the guest Android version. The Android 11
+libndk bundle needs API 30 or newer, so `--verify` exits with code 3 on the
+Android 9 image, and an install on an older guest prints a warning first.
+
+The optional [Slappy826/libndk-fixer](https://github.com/Slappy826/libndk-fixer)
+is a Roblox-specific workaround, not a general stability patch, and is not
+bundled or automatically installed. Its upstream manual instructions are to
+obtain/build `libndk_fixer.so`, put it in
+`/var/lib/waydroid/overlay/system/lib64/`, and change
+`ro.dalvik.vm.native.bridge` to `libndk_fixer.so`; follow that project's
+instructions. For Waydroid, keep the property change in the `[properties]`
+section of `/var/lib/waydroid/waydroid.cfg` as well as its generated
+`waydroid_base.prop`, so an upgrade does not overwrite it. The documented
+overlay destination applies only when Waydroid overlays are enabled.
+This optional fix and running an actual ARM-only app/game have not been tested
+in StackLinux.
+
+## ARM apps on Android 9 (libhoudini)
+
+The default image is Android 9, and the libndk bundle needs Android 11 or newer.
+The other route is Intel's libhoudini, which has an Android 9 build with both
+arm64 and arm32 support. `scripts/install-houdini.sh` writes it straight into
+the Android system image on the host, so the guest needs no adb, no root and no
+network:
+
+```sh
+bash scripts/install-houdini.sh --dry-run     # show the plan, change nothing
+bash scripts/install-houdini.sh               # arm64 and arm32 halves
+bash scripts/install-houdini.sh --abi arm64   # arm64-v8a only (smaller)
+bash scripts/install-houdini.sh --verify      # check what is in the image
+```
+
+What it does:
+
+- downloads the pinned libhoudini 9.0 payload from
+  [SGNight/Arm-NativeBridge](https://github.com/SGNight/Arm-NativeBridge) into
+  `data/houdini` (about 240 MB, once)
+- writes `libhoudini.so`, the `houdini`/`houdini64` binfmt runners, the
+  `/lib/arm` and `/lib64/arm64` guest libraries and the `binfmt_misc` entries
+  into the image with `debugfs`
+- sets `ro.dalvik.vm.native.bridge=libhoudini.so` and adds `arm64-v8a` to the
+  ABI lists in `build.prop`
+- adds `/system/etc/init/stacklinux-houdini.rc`, which registers the binfmt
+  entries on every boot
+- grows the image when it is too small (about 110 MB more), or stops and says
+  so with `--no-grow`
+
+Set `STACKLINUX_WITH_HOUDINI=1` before `scripts/setup.sh` to do this during the
+first image build. `STACKLINUX_HOUDINI_ABI=arm64` limits it to arm64. The
+`Boot check` workflow has `install_houdini` and `houdini_abi` inputs and prints
+the guest properties when it runs.
+
+Houdini is Intel's proprietary code and is not in this repository: the script
+fetches it from the upstream project at run time. ARM app support is not tested
+end to end yet, so check `/dev/console`, `adb shell getprop
+ro.dalvik.vm.native.bridge` and `logcat | grep -i nativebridge` after a boot.
+
+### Try another Android image
+
+The default guest is Android-x86 9.0-r2 (API 28). The Android 11 libndk bundle
+needs API 30 or newer. To test a newer x86_64 image, such as Bliss OS 14.x
+(Android 11), point the setup at it before the first run:
+
+```sh
+export STACKLINUX_ISO_URL="https://downloads.sourceforge.net/project/blissos-x86/Official/BlissOS14/OpenGApps/Generic/Bliss-v14.10.3-x86_64-OFFICIAL-opengapps-20241012.iso"
+export STACKLINUX_ISO_SHA256="9feb9482e6e5c41c52172a0d42a436ea808de1cfdd6b1e0187dc883b2df9085c"
+export STACKLINUX_ISO_NAME="Bliss-v14.10.3-x86_64-OFFICIAL-opengapps-20241012.iso"
+bash scripts/setup.sh
+```
+
+`STACKLINUX_ISO_SIZE` is optional. Set it to `0` when you do not know the
+file size: the download then checks the SHA-256 only. `ramdisk.img` is optional in the image: the
+setup skips it when the image has none. The `Boot check` workflow takes the
+same three values as inputs, so a cloud run can test a new image without a
+local download. Bliss OS is not tested in StackLinux yet.
+
+## Pack a beta copy
+
+`scripts/package-beta.sh` builds the daemon, the viewer and the launcher, then
+packs them into one tarball with the scripts and a short `RUN-ME.md`:
+
+```sh
+bash scripts/package-beta.sh              # build, then pack dist/stacklinux-beta-<date>.tar.gz
+bash scripts/package-beta.sh --no-build   # pack the binaries that are already built
+bash scripts/package-beta.sh --keep       # keep the staging folder for inspection
+```
+
+Send that tarball to a test machine, unpack it and follow `RUN-ME.md` (check the
+host, start the daemon, open the launcher). It needs the same runtime pieces as
+a normal install: an X11 display, `bash` and the Android image under `data/`.

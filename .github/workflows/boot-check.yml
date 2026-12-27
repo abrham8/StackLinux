@@ -232,6 +232,16 @@ jobs:
             echo "--- files"
             adb -s "$SERIAL" shell ls -l /system/lib64/libhoudini.so /system/lib/libhoudini.so \
               /system/bin/houdini64 /system/bin/houdini /system/lib64/arm64/libc.so 2>&1 || true
+            echo "--- guest runtimes"
+            adb -s "$SERIAL" shell 'ls /system/lib/arm | wc -l; ls /system/lib64/arm64 | wc -l; \
+              ls /system/lib/arm/cpuinfo /system/lib64/arm64/cpuinfo 2>&1' || true
+            echo "--- fake libs (Houdini shadow libart)"
+            adb -s "$SERIAL" shell 'ls -l /system/fake-libs/libart.so /system/fake-libs64/libart.so 2>&1' || true
+            echo "--- cpuinfo seen by processes"
+            adb -s "$SERIAL" shell 'head -3 /proc/cpuinfo; grep -c . /proc/cpuinfo' || true
+            echo "--- cpuinfo helper"
+            adb -s "$SERIAL" shell 'ls -l /system/bin/stacklinux-houdini-cpuinfo /system/etc/init/stacklinux-houdini.rc 2>&1; \
+              ls /system/bin/enable_nativebridge 2>&1' || true
             echo "--- binfmt"
             adb -s "$SERIAL" shell ls /proc/sys/fs/binfmt_misc 2>&1 || true
             echo "--- bridge state"
@@ -413,6 +423,9 @@ jobs:
           adb -s "$SERIAL" exec-out screencap -p > logs/app-screen.png 2>/dev/null || true
           adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
           cat logs/app-logcat.txt || true
+          # Houdini says why it does or does not start in these lines.
+          adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "houdini|nativebridge|binfmt" | tail -80 > logs/app-houdini-log.txt || true
+          cat logs/app-houdini-log.txt || true
           kill "$LOGCAT_PID" 2>/dev/null || true
           adb -s "$SERIAL" shell logcat -d -b all > logs/app-logcat-full.txt 2>/dev/null || true
           adb -s "$SERIAL" shell dmesg > logs/app-dmesg-after-full.txt 2>/dev/null || true
@@ -429,6 +442,7 @@ jobs:
             grep -iE 'watchdog|system_server|Fatal signal|lowmemorykiller' logs/app-logcat-all.txt | tail -20 || true
             grep -iE 'FATAL EXCEPTION|UnsatisfiedLinkError|has died' logs/app-logcat-all.txt | tail -20 || true
             grep -iE 'FATAL EXCEPTION|UnsatisfiedLinkError|has died' logs/app-logcat-full.txt 2>/dev/null | tail -20 || true
+            grep -iE 'houdini|nativebridge' logs/app-logcat-full.txt 2>/dev/null | tail -20 || true
             exit 1
           fi
           echo "the app is running" | tee -a logs/app-launch.txt
