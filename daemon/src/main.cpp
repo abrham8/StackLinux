@@ -1388,7 +1388,15 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     }
     if (pr == 0) {
       if (first && wall_ms() > first_deadline) { why = "no decoded frames"; break; }
-      if (!first && wall_ms() - last_ms > 5000) { why = "scrcpy video stream stalled"; break; }
+      if (!first) {
+        // A guest without KVM can take many seconds per frame. Wait four
+        // frame intervals (5 to 30 s) before we call the stream dead.
+        int64_t limit = 5000;
+        if (I->avg_frame_ms > 0) limit = (int64_t)(I->avg_frame_ms * 4.0);
+        if (limit < 5000) limit = 5000;
+        if (limit > 30000) limit = 30000;
+        if (wall_ms() - last_ms > limit) { why = "scrcpy video stream stalled"; break; }
+      }
       continue;
     }
     if (pf.revents & (POLLERR | POLLNVAL)) { why = "decoder pipe error"; break; }
