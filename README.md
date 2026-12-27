@@ -12,8 +12,13 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 The current beta is **StackLinux beta 0.1.11**:
 <https://github.com/abrham8/StackLinux/releases/tag/v0.1.11-beta>
 
-This beta is one tarball. An AppImage is not built for it yet; the AppImage on
-the 0.1.10 beta still works the same way.
+This beta comes as an AppImage and as one tarball.
+
+**AppImage.** Download `StackLinux-v0.1.11-beta-x86_64.AppImage` and make it
+executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
+`--appimage-extract-and-run`.
+
+SHA-256: `4b00461fcf6efa1bad222d319d8f671e86895e9b5a6ed10a03a80be5bb498a18`
 
 **Tarball.** Download `stacklinux-beta-20261227.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
