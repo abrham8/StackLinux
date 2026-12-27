@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Latest cloud test (2026-12-27)
 
-Boot check runs 38 to 48 on a clean cloud runner with no KVM and no GPU:
+Boot check runs 38 to 50 on a clean cloud runner with no KVM and no GPU:
 
 | Check | Result |
 |---|---|
@@ -17,7 +17,8 @@ Boot check runs 38 to 48 on a clean cloud runner with no KVM and no GPU:
 | Houdini mapped in the guest | `native.bridge=libhoudini.so`, `abilist64=x86_64,arm64-v8a` |
 | ARM app install and launch | pass, Termux arm64 ran (pid alive, activity RESUMED) |
 | App screen draws | pass since run 39; run 40 shot is lit (mean 0.53, run 38 was black) |
-| Termux shell in the app | pass in run 48: the host-pushed prefix unpacks as the app user (3668 files, 123 MB), all 1218 links are made, `bin/sh` and `bin/login` are there, the arm64 `bash` runs, and the Termux window shows a live shell running its own bootstrap second stage |
+| Termux shell in the app | pass in runs 48 and 49: the host-pushed prefix unpacks as the app user (3668 files, 117 to 123 MB), all 1218 links are made, `bin/sh` and `bin/login` are there, and the Termux window shows a live shell running its own bootstrap second stage |
+| ARM proof on the pushed bash | run 49 said `./bin/bash: not found` because the proof script `cd`'d to `.../files` instead of `.../files/usr`; fixed in 1a78627, run 50 checks it |
 
 Run 40 failed in the app step only because a full `logcat -d` dump is very slow
 here and the step hit its 40 minute limit. Commit 98c2fd9 bounds every dump with
@@ -206,3 +207,17 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
 1. Detect QEMU exit in the daemon watchdog and set state `error`/`stopped`.
 2. Try scrcpy video stream (`video=true`) for real display FPS on hosts with KVM.
 3. Phase 3 overlay editor, Phase 4 launcher hub, Phase 5 benchmarks + AppImage.
+
+## Run 49 (2026-12-27)
+
+Run 49 (52131206154, main 5be2c37) passed in 34 minutes. The pushed prefix landed
+again as the app user: `files unpacked: 3668`, `links made: 1218`, `bin/bash`
+880416 B, `bin/login`, `bin/sh -> dash`, `PREFIX_READY`, 117 MB. Termux pid 14533
+stayed alive with its activity RESUMED, and the app screen was lit on the first
+shot (mean 0.52).
+
+Only the ARM proof text failed, for a test fault: the new proof script did
+`cd /data/data/com.termux/files` and then ran `./bin/bash`, but the shell lives in
+`.../files/usr/bin/bash`. Commit 1a78627 names the full prefix path, sets
+`PREFIX`, and drops the two old map sections that printed nothing. Run 50
+(52136506139) checks the clean proof on main 1a78627.
