@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Latest cloud test (2026-12-27)
 
-Boot check runs 38 to 50 on a clean cloud runner with no KVM and no GPU:
+Boot check runs 38 to 51 on a clean cloud runner with no KVM and no GPU:
 
 | Check | Result |
 |---|---|
@@ -18,7 +18,7 @@ Boot check runs 38 to 50 on a clean cloud runner with no KVM and no GPU:
 | ARM app install and launch | pass, Termux arm64 ran (pid alive, activity RESUMED) |
 | App screen draws | pass since run 39; run 40 shot is lit (mean 0.53, run 38 was black) |
 | Termux shell in the app | pass in runs 48 and 49: the host-pushed prefix unpacks as the app user (3668 files, 117 to 123 MB), all 1218 links are made, `bin/sh` and `bin/login` are there, and the Termux window shows a live shell running its own bootstrap second stage |
-| ARM proof on the pushed bash | run 49 said `./bin/bash: not found` because the proof script `cd`'d to `.../files` instead of `.../files/usr`; fixed in 1a78627, run 50 checks it |
+| ARM proof on the pushed bash | pass in runs 50 and 51: `bash-ok`, `machtype: aarch64-unknown-linux-android`, `hosttype: aarch64`, `houdini_in_bash: 2`, with `houdini64` r-xp and rw-p map lines, before and after the app is relaunched |
 
 Run 40 failed in the app step only because a full `logcat -d` dump is very slow
 here and the step hit its 40 minute limit. Commit 98c2fd9 bounds every dump with
@@ -85,6 +85,28 @@ the app was still installing coreutils at that moment. Commit 5be2c37 changes th
 proof to bash builtins only (`$MACHTYPE`, a builtin loop over `/proc/self/maps`),
 retries bash while the first run setup is busy, and repeats the proof 45 s after
 the app is started again. Run 49 tests that.
+
+Run 49 (main 1a78627) fixed the prefix path in the proof, but its own proof text
+still said `./bin/bash: not found`, so the check read the wrong path. Commit
+673dda2 recorded run 49 and moved the proof onto the full prefix path.
+
+Run 50 (main 1a78627) passed everything but the count: the prefix unpacked (3668
+files, 1218 links, `PREFIX_READY`, 117 MB), the Termux app installed, started and
+stayed up (pid 16748), the own-window check passed, the screen was lit, and the
+ARM bash ran through `/system/bin/houdini64` in the audit log. The proof printed
+`bash-ok`, `aarch64-unknown-linux-android` and `hosttype: aarch64`, yet
+`houdini_in_bash` was 0 because the case pattern only matched `libhoudini`. Commit
+b8b805b matches any `houdini` map line and prints the first five matches.
+
+Run 51 (main b8b805b) is the clean ARM proof. Both sections, before and after the
+app is relaunched, show `bin/bash` at 880416 B, `bash-ok`, `machtype:
+aarch64-unknown-linux-android`, `hosttype: aarch64`, the `houdini64` r-xp and rw-p
+map lines, and `houdini_in_bash: 2`. The bootstrap log shows `files unpacked:
+3668`, `links made: 1218`, `bin/bash`, `bin/login`, `bin/sh -> dash` and
+`PREFIX_READY`, and the app screen is lit at the first shot (mean 0.52).
+
+No new release follows runs 50 and 51: only CI and docs changed since
+v0.1.11-beta, so the beta tarball stays as it is.
 
 ## Where things stand (beta)
 
