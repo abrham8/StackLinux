@@ -494,7 +494,12 @@ jobs:
               fi
               echo "symlinks listed: $LINKS" | tee -a logs/app-bootstrap.txt
               ls /tmp/prefix/bin/bash 2>&1 | tee -a logs/app-bootstrap.txt || true
-              ( cd /tmp/prefix && find . \( -type f -o -type d \) -print | tar -cf /tmp/termux-prefix.tar -T - ) 2>&1 | tee -a logs/app-bootstrap.txt || true
+              # --no-recursion is required: find already lists every path, and
+              # without it tar walks each listed folder again, so every file
+              # lands in the archive several times and the extra copies are
+              # stored as hard links that point at themselves. The guest tar
+              # then fails on them (`can't link x -> x`).
+              ( cd /tmp/prefix && find . \( -type f -o -type d \) -print | tar --no-recursion -cf /tmp/termux-prefix.tar -T - ) 2>&1 | tee -a logs/app-bootstrap.txt || true
               ls -l /tmp/termux-prefix.tar /tmp/prefix-links.txt | tee -a logs/app-bootstrap.txt || true
               # One script does the whole unpack as the app user. Passing the
               # commands through `run-as ... sh -c '...'` does not work: the
@@ -522,7 +527,11 @@ jobs:
               adb -s "$SERIAL" shell am force-stop com.termux >/dev/null 2>&1 || true
               sleep 2
               if timeout 600 adb -s "$SERIAL" push /tmp/termux-prefix.tar /data/local/tmp/termux-prefix.tar 2>&1 | tee -a logs/app-bootstrap.txt; then
-                timeout 60 adb -s "$SERIAL" push /tmp/unpack-prefix.sh /tmp/prefix-links.txt /data/local/tmp/ 2>&1 | tee -a logs/app-bootstrap.txt || true
+                # Push each file to its exact name: `adb push a b dir/` keeps
+                # the source names, so the links list arrived as
+                # /data/local/tmp/prefix-links.txt and the script found nothing.
+                timeout 60 adb -s "$SERIAL" push /tmp/unpack-prefix.sh /data/local/tmp/unpack-prefix.sh 2>&1 | tee -a logs/app-bootstrap.txt || true
+                timeout 60 adb -s "$SERIAL" push /tmp/prefix-links.txt /data/local/tmp/termux-prefix-links.txt 2>&1 | tee -a logs/app-bootstrap.txt || true
                 timeout 60 adb -s "$SERIAL" shell chmod 644 /data/local/tmp/termux-prefix.tar /data/local/tmp/unpack-prefix.sh /data/local/tmp/termux-prefix-links.txt 2>&1 | tee -a logs/app-bootstrap.txt || true
                 echo "unpacking as the app user" | tee -a logs/app-bootstrap.txt
                 timeout 900 adb -s "$SERIAL" shell run-as com.termux sh /data/local/tmp/unpack-prefix.sh 2>&1 | tail -20 | tee -a logs/app-bootstrap.txt || true
