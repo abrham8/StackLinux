@@ -211,6 +211,22 @@ stage_payload() {
       cp -a "$dir/system/." "$stage/"
       ;;
   esac
+
+  # Houdini wants to bind-mount an ARM cpuinfo over /proc/cpuinfo. In an app
+  # process that mount fails with EPERM (no CAP_SYS_ADMIN), and Houdini then
+  # refuses to start: Initialize library... failed(0x00010002). Root must do it
+  # before zygote starts, so this small script runs from the boot service.
+  mkdir -p "$stage/bin"
+  cat > "$stage/bin/stacklinux-houdini-cpuinfo" <<'EOS'
+#!/system/bin/sh
+# StackLinux: show Houdini an ARM /proc/cpuinfo (added by install-houdini.sh).
+for f in /system/lib64/arm64/cpuinfo /system/lib/arm/cpuinfo; do
+  [ -f "$f" ] || continue
+  mount -o bind "$f" /proc/cpuinfo 2>/dev/null && exit 0
+  mount --bind "$f" /proc/cpuinfo 2>/dev/null && exit 0
+done
+exit 0
+EOS
   printf '%s\n' "$stage"
 }
 
@@ -225,6 +241,7 @@ staged_dirs() { (cd "$1" && find . -mindepth 1 -type d | sed 's|^\./||' | sort);
 staged_mode() {
   case "$1" in
     bin/houdini|bin/houdini64|bin/enable_nativebridge) printf '0100755' ;;
+    bin/stacklinux-houdini-cpuinfo) printf '0100755' ;;
     *) printf '0100644' ;;
   esac
 }
@@ -274,9 +291,11 @@ write_binfmt_init() {
   rc="$(mktemp)"
   cat > "$rc" <<'EOF'
 # StackLinux ARM translation (added by scripts/install-houdini.sh).
-# Registers the Houdini binfmt_misc entries on every boot.
+# Registers the Houdini binfmt_misc entries on every boot, and shows Houdini an
+# ARM /proc/cpuinfo. An app process cannot do that mount itself.
 on post-fs-data
     exec - root root -- /system/bin/enable_nativebridge
+    exec - root root -- /system/bin/stacklinux-houdini-cpuinfo
 EOF
   if image_has_dir "$prefix/etc/init"; then
     debugfs -w -R "rm $prefix/etc/init/stacklinux-houdini.rc" "$IMAGE" >/dev/null 2>&1
@@ -395,33 +414,31 @@ BYTES="$(payload_bytes "$STAGE")"
 
 PREFIX="$(image_prefix)"
 
-# The Android-x86 image already has /fake-libs and /fake-libs64 stubs for its
-# own native bridge. Keep them: overwriting them can break the bridge the image
-# shipped with. Everything else is written from the payload.
-skip_existing() {
-  case "$1" in
-    fake-libs/*|fake-libs64/*) image_has "$PREFIX/$1" && return 0 ;;
-  esac
-  return 1
+# The image may already carry /fake-libs and /fake-libs64 stubs for its own
+# native bridge. Report what was there, then overwrite it with the payload's
+# stubs: Houdini loads its own shadow libart.so, and a stub from another bridge
+# makes its init fail with failed(0x00010002).
+report_existing() {
+  local f size
+  for f in fake-libs/libart.so fake-libs64/libart.so; do
+    image_has "$PREFIX/$f" || continue
+    size="$(image_file_size "$PREFIX/$f")"
+    say "image already has /$f ($size bytes), replacing it with the Houdini stub"
+  done
 }
 
+report_existing
+
 FILES=""
-SKIPPED=0
 while IFS= read -r f; do
   [ -n "$f" ] || continue
-  if skip_existing "$f"; then
-    SKIPPED=$(( SKIPPED + 1 ))
-    continue
-  fi
   FILES="$FILES$f
 "
 done <<EOF
 $(staged_files "$STAGE")
 EOF
 COUNT="$(printf '%s\n' "$FILES" | grep -c . || true)"
-EXTRA=""
-[ "$SKIPPED" -gt 0 ] && EXTRA=" ($SKIPPED fake-libs stubs kept from the image)"
-say "payload: $COUNT files, $(( BYTES / 1024 / 1024 )) MB$EXTRA"
+say "payload: $COUNT files, $(( BYTES / 1024 / 1024 )) MB"
 FREE="$(image_free_bytes)"
 say "free space in the image: $(( FREE / 1024 / 1024 )) MB"
 NEED=$(( BYTES + MARGIN_MB * 1024 * 1024 ))
