@@ -18,6 +18,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: with no usable 3D driver the guest ran on a 16-bit VESA frame buffer
+  while it drew 32-bit pixels, so the guest screen looked striped and every host
+  readback of it was doubled. The software display path now uses plain std VGA
+  and a 24-bit VESA mode, which gives the guest a 32-bit frame buffer.
 - Changed: when the video stream is not usable, the daemon now reads the guest
   screen straight from QEMU over its control socket, as a raw picture on the
   host, before it falls back to in-guest `screencap`. The in-guest call costs
