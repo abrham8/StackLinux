@@ -357,6 +357,48 @@ jobs:
             BASE="$(find app -name '*.apk' | head -1)"
             PKG="$(python3 -c 'import re,sys; d=open(sys.argv[1],"rb").read(); c=[x.decode() for x in re.findall(rb"(?:[a-z][a-z0-9_]*\.){2,}[A-Za-z_][A-Za-z0-9_]*", d) if b"android" in x]; print(c[0] if c else "")' "$BASE" 2>/dev/null || true)"
           fi
+          echo "package: ${PKG:-unknown}" | tee logs/app-package.txt
+          if [ -z "$PKG" ]; then
+            echo "could not tell the package name; pass apk_package"
+            adb -s "$SERIAL" shell pm list packages -3 | tee logs/app-packages.txt || true
+            kill "$LOGCAT_PID" 2>/dev/null || true
+            exit 1
+          fi
+
+          # Keep the live logcat running through the launch, so a crash on
+          # start lands in logs/app-live-logcat.txt. Launch the way the
+          # launcher does: resolve the entry activity, then am start.
+          COMP="$(adb -s "$SERIAL" shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tr -d '\r' | tail -1)"
+          echo "launcher component: $COMP" | tee logs/app-launch.txt
+          : > logs/app-pid.txt
+          for try in 1 2; do
+            echo "launch try $try" | tee -a logs/app-launch.txt
+            if echo "$COMP" | grep -q '/'; then
+              adb -s "$SERIAL" shell am start -W -n "$COMP" 2>&1 | tee -a logs/app-launch.txt || true
+            else
+              adb -s "$SERIAL" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee -a logs/app-launch.txt || true
+            fi
+            PID=""
+            for i in $(seq 1 12); do
+              sleep 5
+              PID="$(adb -s "$SERIAL" shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
+              if [ -z "$PID" ]; then
+                PID="$(adb -s "$SERIAL" shell "ps -A 2>/dev/null | grep ' $PKG\$' | awk '{print \$2; exit}'" 2>/dev/null | tr -d '\r')"
+              fi
+              echo "pid poll $i: ${PID:-none}" | tee -a logs/app-launch.txt
+              if [ -n "$PID" ]; then break; fi
+            done
+            echo "$PID" > logs/app-pid.txt
+            if [ -n "$PID" ]; then break; fi
+            echo "no process after launch try $try" >> logs/app-launch.txt
+          done
+          echo "pid: $(cat logs/app-pid.txt)"
+          adb -s "$SERIAL" shell ps -A 2>/dev/null > logs/app-ps.txt || true
+          grep -i "${PKG}" logs/app-ps.txt | tee -a logs/app-launch.txt || true
+          adb -s "$SERIAL" shell dumpsys activity activities > logs/app-activity.txt 2>/dev/null || true
+          adb -s "$SERIAL" exec-out screencap -p > logs/app-screen.png 2>/dev/null || true
+          adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
+          cat logs/app-logcat.txt || true
           kill "$LOGCAT_PID" 2>/dev/null || true
           adb -s "$SERIAL" shell logcat -d -b all > logs/app-logcat-full.txt 2>/dev/null || true
           adb -s "$SERIAL" shell dmesg > logs/app-dmesg-after-full.txt 2>/dev/null || true
@@ -365,30 +407,17 @@ jobs:
             echo "=== $t ===" >> logs/app-tombstones.txt
             adb -s "$SERIAL" shell cat "/data/tombstones/$t" >> logs/app-tombstones.txt 2>/dev/null || true
           done
-
-          echo "package: ${PKG:-unknown}" | tee logs/app-package.txt
-          if [ -z "$PKG" ]; then
-            echo "could not tell the package name; pass apk_package"
-            adb -s "$SERIAL" shell pm list packages -3 | tee logs/app-packages.txt || true
-            exit 1
-          fi
-
-          adb -s "$SERIAL" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee logs/app-launch.txt || true
-          sleep 30
-          adb -s "$SERIAL" shell pidof "$PKG" > logs/app-pid.txt 2>/dev/null || true
-          echo "pid: $(cat logs/app-pid.txt)"
-          adb -s "$SERIAL" shell dumpsys activity activities 2>/dev/null | head -40 > logs/app-activity.txt || true
-          adb -s "$SERIAL" exec-out screencap -p > logs/app-screen.png 2>/dev/null || true
-          adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash" | tail -60 > logs/app-logcat.txt || true
-          cat logs/app-logcat.txt || true
           if [ ! -s logs/app-pid.txt ]; then
-            adb -s "$SERIAL" shell logcat -d 2>/dev/null | tail -200 > logs/app-logcat-all.txt || true
+            tail -300 logs/app-live-logcat.txt > logs/app-logcat-all.txt 2>/dev/null || true
             adb -s "$SERIAL" shell dmesg 2>/dev/null | tail -60 > logs/app-dmesg.txt || true
-            echo "the app is not running after 30 s; see logs/app-logcat.txt"
+            echo "the app is not running after the launch tries; see logs/app-logcat-all.txt"
             grep -iE 'watchdog|system_server|Fatal signal|lowmemorykiller' logs/app-logcat-all.txt | tail -20 || true
             exit 1
           fi
-          echo "the app is running"
+          echo "the app is running" | tee -a logs/app-launch.txt
+          # Proof that the app process runs through the ARM layer.
+          APID="$(cat logs/app-pid.txt)"
+          adb -s "$SERIAL" shell "echo maps:; grep -c houdini /proc/$APID/maps 2>/dev/null; grep houdini /proc/$APID/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/$APID/cmdline 2>/dev/null; echo" 2>&1 | tee logs/app-arm-proof.txt || true
 
       - name: Own window check
         env:
