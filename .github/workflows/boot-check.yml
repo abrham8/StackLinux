@@ -442,7 +442,24 @@ jobs:
           adb -s "$SERIAL" shell ps -A 2>/dev/null > logs/app-ps.txt || true
           grep -i "${PKG}" logs/app-ps.txt | tee -a logs/app-launch.txt || true
           adb -s "$SERIAL" shell dumpsys activity activities > logs/app-activity.txt 2>/dev/null || true
-          adb -s "$SERIAL" exec-out screencap -p > logs/app-screen.png 2>/dev/null || true
+          # The cloud runner has no GPU, so the first frame can take a while and
+          # screencap can come back all black. Take up to 4 shots, 15 s apart,
+          # and keep the one with the most brightness.
+          BEST=0
+          for shot in 1 2 3 4; do
+            sleep 15
+            if adb -s "$SERIAL" exec-out screencap -p > "logs/app-screen-${shot}.png" 2>/dev/null && [ -s "logs/app-screen-${shot}.png" ]; then
+              MEAN="$(convert "logs/app-screen-${shot}.png" -colorspace Gray -format '%[fx:mean]' info: 2>/dev/null || echo 0)"
+              echo "app screen shot $shot mean brightness: $MEAN"
+              if awk -v a="$MEAN" -v b="$BEST" 'BEGIN{exit !(a>b)}'; then
+                BEST="$MEAN"
+                cp "logs/app-screen-${shot}.png" logs/app-screen.png
+              fi
+            else
+              echo "app screen shot $shot failed"
+            fi
+          done
+          echo "best app screen brightness: $BEST"
           adb -s "$SERIAL" shell logcat -d 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
           cat logs/app-logcat.txt || true
           # Houdini says why it does or does not start in these lines.
