@@ -167,11 +167,12 @@ adb -s "$SERIAL" shell dumpsys activity activities > logs/app-activity.txt 2>/de
 # another app is not readable by the shell user, so ask as the app's
 # own user (the debug APK allows run-as).
 APID="$(cat logs/app-pid.txt)"
+# A shell-user read of /proc/<app pid>/maps gives nothing (permission
+# denied), and a run-as sh says nothing about the ARM layer. The real
+# proof comes later, on the pushed arm64 bash. Only record the app pid
+# here, so the log has no empty sections.
 {
-  echo "=== maps as the app user"
-  timeout 60 adb -s "$SERIAL" shell run-as com.termux sh -c 'echo maps:; grep -c houdini /proc/self/maps 2>/dev/null; grep houdini /proc/self/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/self/cmdline 2>/dev/null; echo' 2>&1 || true
-  echo "=== maps as the shell user (pid $APID)"
-  timeout 60 adb -s "$SERIAL" shell "echo maps:; grep -c houdini /proc/$APID/maps 2>/dev/null; grep houdini /proc/$APID/maps 2>/dev/null | head -5; echo cmdline:; cat /proc/$APID/cmdline 2>/dev/null; echo" 2>&1 || true
+  echo "=== app pid at launch: ${APID:-none}"
 } | tee logs/app-arm-proof.txt || true
 # Termux downloads its bootstrap inside the guest, and on a guest with
 # no KVM that download is very slow (56 KB after 25 min in run 42).
@@ -277,17 +278,23 @@ UNPACK
     # the first run setup is still busy.
     cat > /tmp/armproof.sh <<'ARMPROOF'
 #!/system/bin/sh
-cd /data/data/com.termux/files || exit 1
+# The prefix is /data/data/com.termux/files/usr, so name it in full.
+# Run 49 cd'd to .../files and then ran ./bin/bash, which is not there.
+PREFIX=/data/data/com.termux/files/usr
+export PREFIX
+cd "$PREFIX" || exit 1
+BASH="$PREFIX/bin/bash"
+ls -l "$BASH"
 i=1
 while [ $i -le 6 ]; do
-  if ./bin/bash -c 'echo bash-ok; echo machtype: ${MACHTYPE:-none}; echo hosttype: ${HOSTTYPE:-none}'; then
+  if "$BASH" -c 'echo bash-ok; echo machtype: ${MACHTYPE:-none}; echo hosttype: ${HOSTTYPE:-none}'; then
     break
   fi
   echo "bash try $i failed"
   i=$((i + 1))
   sleep 20
 done
-./bin/bash -c 'n=0; while IFS= read -r l; do case "$l" in *libhoudini*) n=$((n + 1)); echo "$l";; esac; done < /proc/self/maps; echo houdini_in_bash: $n'
+"$BASH" -c 'n=0; while IFS= read -r l; do case "$l" in *libhoudini*) n=$((n + 1)); echo "$l";; esac; done < /proc/self/maps; echo houdini_in_bash: $n'
 ARMPROOF
     adb -s "$SERIAL" push /tmp/armproof.sh /data/local/tmp/armproof.sh >/dev/null 2>&1 || true
     echo "=== arm bash proof" >> logs/app-arm-proof.txt
