@@ -258,8 +258,18 @@ SLNET_RC
     # ARM translation (Intel Houdini). Off by default because it adds about 110
     # MB to the image; turn it on with STACKLINUX_WITH_HOUDINI=1 so arm64 apps
     # (for example Roblox mobile) can install and run.
-    if [ "${STACKLINUX_WITH_HOUDINI:-0}" = 1 ]; then
-      echo "Installing Intel Houdini (ARM translation) into the system image"
+    # Any value that is not clearly off turns it on, so a dispatch with
+    # install_houdini=both (or arm64/arm32) cannot silently skip the step.
+    HOUDINI_ABI_SETTING="${STACKLINUX_HOUDINI_ABI:-both}"
+    case "${STACKLINUX_WITH_HOUDINI:-0}" in
+      arm64|arm32) HOUDINI_ABI_SETTING="${STACKLINUX_WITH_HOUDINI}" ;;
+    esac
+    case "${STACKLINUX_WITH_HOUDINI:-0}" in
+      ""|0|no|false|off|skip) HOUDINI_ON=0 ;;
+      *) HOUDINI_ON=1 ;;
+    esac
+    if [ "$HOUDINI_ON" = 1 ]; then
+      echo "Installing Intel Houdini (ARM translation) into the system image: $HOUDINI_ABI_SETTING"
       # The ramdisks carry a default.prop that overrides build.prop, and the
       # stock Android 9 one names its own bridge (libnb.so). Patch them too,
       # or Houdini never loads.
@@ -267,10 +277,12 @@ SLNET_RC
       [ -s data/iso-build/ramdisk.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/iso-build/ramdisk.img)
       [ -s data/system/initrd.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/system/initrd.img)
       if bash scripts/install-houdini.sh --image data/iso-build/system.img \
-           --abi "${STACKLINUX_HOUDINI_ABI:-both}" ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}}; then
+           --abi "$HOUDINI_ABI_SETTING" ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}}; then
         echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
+        printf '%s\n' "$HOUDINI_ABI_SETTING" > data/houdini-installed
       else
-        echo "WARNING: Houdini install failed; ARM apps will not run in this image."
+        echo "ERROR: Houdini install failed; ARM apps will not run in this image."
+        exit 1
       fi
     fi
     # The system disk must hold the system image and the ramdisk, with room for
