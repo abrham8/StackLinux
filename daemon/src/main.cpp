@@ -1475,6 +1475,98 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   return 1;
 }
 
+// Store one RGBA frame and update the frame timing numbers.
+static void store_frame(Instance* I, const unsigned char* rgba, int w, int h, int64_t dt) {
+  std::lock_guard<std::mutex> lk(I->frame_mu);
+  I->rgba.assign(rgba, rgba + (long)((size_t)w * h * 4));
+  I->fw = w; I->fh = h; I->fseq++;
+  frame_shm_publish(I, I->rgba.data(), w, h);
+  I->frame_ms.push_back((double)dt);
+  if (I->frame_ms.size() > 90) I->frame_ms.erase(I->frame_ms.begin());
+  double sum = 0; for (double v : I->frame_ms) sum += v;
+  I->avg_frame_ms = sum / I->frame_ms.size();
+  std::vector<double> sorted = I->frame_ms;
+  std::sort(sorted.begin(), sorted.end());
+  I->p95_frame_ms = sorted[(size_t)(sorted.size() * 0.95) >= sorted.size() ? sorted.size() - 1 : (size_t)(sorted.size() * 0.95)];
+  I->fps = I->avg_frame_ms > 0 ? 1000.0 / I->avg_frame_ms : 0;
+  I->last_frame_wall = wall_ms();
+}
+
+// Read the guest framebuffer straight from QEMU over its QMP socket. This skips
+// the slow in-guest `screencap` round trip on software hosts.
+static bool capture_screendump(Instance* I) {
+  const std::string sock_path = I->run_dir() + "/qmp.sock";
+  const std::string out = I->run_dir() + "/screen.ppm";
+  int64_t t0 = now_ms();
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return false;
+  struct sockaddr_un sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sun_family = AF_UNIX;
+  snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock_path.c_str());
+  struct timeval tv { 3, 0 };
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  bool ok = connect(fd, (struct sockaddr*)&sa, sizeof(sa)) == 0;
+  auto send_line = [&](const std::string& s) {
+    return ok && send(fd, s.data(), s.size(), 0) == (ssize_t)s.size();
+  };
+  auto wait_for = [&](const char* needle) {
+    std::string buf;
+    char chunk[4096];
+    while (buf.find(needle) == std::string::npos) {
+      ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+      if (n <= 0) return false;
+      buf.append(chunk, (size_t)n);
+      if (buf.size() > (1 << 20)) return false;
+    }
+    return buf.find("\"error\"") == std::string::npos;
+  };
+  if (ok) {
+    char greet[4096];
+    recv(fd, greet, sizeof(greet), 0);  // greeting
+    ok = send_line("{\"execute\":\"qmp_capabilities\"}\n") && wait_for("\"return\"");
+  }
+  if (ok) {
+    unlink(out.c_str());
+    ok = send_line("{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"" + out + "\"}}\n") &&
+         wait_for("\"return\"");
+  }
+  close(fd);
+  if (!ok) return false;
+  bool rok = false;
+  std::string ppm = read_file(out, &rok);
+  if (!rok || ppm.size() < 16 || ppm.compare(0, 2, "P6") != 0) return false;
+  size_t pos = 2;
+  long vals[3] = { 0, 0, 0 };
+  for (int i = 0; i < 3; ++i) {
+    while (pos < ppm.size() && (isspace((unsigned char)ppm[pos]) || ppm[pos] == '#')) {
+      if (ppm[pos] == '#') { while (pos < ppm.size() && ppm[pos] != '\n') ++pos; }
+      else ++pos;
+    }
+    if (pos >= ppm.size() || !isdigit((unsigned char)ppm[pos])) return false;
+    long v = 0;
+    while (pos < ppm.size() && isdigit((unsigned char)ppm[pos])) { v = v * 10 + (ppm[pos] - '0'); ++pos; }
+    vals[i] = v;
+  }
+  if (pos >= ppm.size() || !isspace((unsigned char)ppm[pos])) return false;
+  ++pos;  // the single whitespace byte after maxval
+  int w = (int)vals[0], h = (int)vals[1];
+  if (vals[2] != 255 || w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+      ppm.size() < pos + (size_t)w * h * 3) return false;
+  size_t n = (size_t)w * h;
+  std::vector<unsigned char> rgba(n * 4);
+  const unsigned char* src = (const unsigned char*)ppm.data() + pos;
+  for (size_t i = 0; i < n; ++i) {
+    rgba[i * 4 + 0] = src[i * 3 + 0];
+    rgba[i * 4 + 1] = src[i * 3 + 1];
+    rgba[i * 4 + 2] = src[i * 3 + 2];
+    rgba[i * 4 + 3] = 255;
+  }
+  store_frame(I, rgba.data(), w, h, now_ms() - t0);
+  return true;
+}
+
 static bool capture_screencap(Instance* I) {
   bool ok = false;
   int64_t t0 = now_ms();
@@ -1485,24 +1577,25 @@ static bool capture_screencap(Instance* I) {
   memcpy(&w, raw.data(), 4); memcpy(&h, raw.data() + 4, 4); memcpy(&fmt, raw.data() + 8, 4);
   size_t need = 16 + (size_t)w * h * 4;
   if (w == 0 || h == 0 || w > 4096 || h > 4096 || raw.size() < need || (fmt != 1 && fmt != 2)) return false;
-  std::lock_guard<std::mutex> lk(I->frame_mu);
-  I->rgba.assign(raw.begin() + 16, raw.begin() + 16 + (long)((size_t)w * h * 4));
-  I->fw = (int)w; I->fh = (int)h; I->fseq++;
-  frame_shm_publish(I, I->rgba.data(), (int)w, (int)h);
-  I->frame_ms.push_back((double)dt);
-  if (I->frame_ms.size() > 90) I->frame_ms.erase(I->frame_ms.begin());
-  double sum = 0; for (double v : I->frame_ms) sum += v;
-  I->avg_frame_ms = sum / I->frame_ms.size();
-  std::vector<double> sorted = I->frame_ms;
-  std::sort(sorted.begin(), sorted.end());
-  I->p95_frame_ms = sorted[(size_t)(sorted.size() * 0.95) >= sorted.size() ? sorted.size() - 1 : (size_t)(sorted.size() * 0.95)];
-  I->fps = I->avg_frame_ms > 0 ? 1000.0 / I->avg_frame_ms : 0;
-  I->last_frame_wall = wall_ms();
+  store_frame(I, (const unsigned char*)raw.data() + 16, (int)w, (int)h, dt);
   return true;
 }
 
 static void screencap_loop(Instance* I) {
+  bool use_dump = true;
+  bool dump_logged = false;
   while (I->running && I->display_on) {
+    if (use_dump) {
+      if (capture_screendump(I)) {
+        if (!dump_logged) {
+          dump_logged = true;
+          logmsg("[" + I->id + "] display source: qemu screendump (framebuffer read on the host)");
+        }
+        continue;
+      }
+      use_dump = false;
+      logmsg("[" + I->id + "] qemu screendump not available; using adb screencap");
+    }
     if (!capture_screencap(I)) usleep(700 * 1000);
   }
 }

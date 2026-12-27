@@ -18,6 +18,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Changed: when the video stream is not usable, the daemon now reads the guest
+  screen straight from QEMU over its control socket, as a raw picture on the
+  host, before it falls back to in-guest `screencap`. The in-guest call costs
+  seconds per frame on a host without KVM.
 - Fixed: the display stream no longer falls back to slow screen grabs on a slow
   guest for a small hiccup. The stall check now waits four times the average
   frame gap (at least 5 s, at most 30 s) before it restarts the stream. A guest
