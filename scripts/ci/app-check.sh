@@ -269,7 +269,26 @@ UNPACK
     # The real ARM proof: run the arm64 bash from the prefix as the
     # app's own user and look at that process's maps. A toybox sh run
     # through run-as says nothing about the ARM layer.
-    printf '%s\n' '#!/system/bin/sh' 'cd /data/data/com.termux/files/usr || exit 1' "./bin/bash -c 'echo bash-ok; echo bash-uname:; uname -m; echo houdini_in_bash:; grep -c libhoudini /proc/self/maps; grep -m5 libhoudini /proc/self/maps'" > /tmp/armproof.sh
+    # Run only bash builtins here. In run 48 the proof said bash-ok and
+    # then failed on uname and grep with "libaeabi_map.so has unexpected
+    # e_machine", because the app's first run was still installing
+    # coreutils while the proof ran. Use $MACHTYPE for the machine type
+    # and read the maps file with a builtin loop, and retry bash while
+    # the first run setup is still busy.
+    cat > /tmp/armproof.sh <<'ARMPROOF'
+#!/system/bin/sh
+cd /data/data/com.termux/files || exit 1
+i=1
+while [ $i -le 6 ]; do
+  if ./bin/bash -c 'echo bash-ok; echo machtype: ${MACHTYPE:-none}; echo hosttype: ${HOSTTYPE:-none}'; then
+    break
+  fi
+  echo "bash try $i failed"
+  i=$((i + 1))
+  sleep 20
+done
+./bin/bash -c 'n=0; while IFS= read -r l; do case "$l" in *libhoudini*) n=$((n + 1)); echo "$l";; esac; done < /proc/self/maps; echo houdini_in_bash: $n'
+ARMPROOF
     adb -s "$SERIAL" push /tmp/armproof.sh /data/local/tmp/armproof.sh >/dev/null 2>&1 || true
     echo "=== arm bash proof" >> logs/app-arm-proof.txt
     timeout 120 adb -s "$SERIAL" shell run-as com.termux sh /data/local/tmp/armproof.sh 2>&1 | tee -a logs/app-arm-proof.txt || true
@@ -281,6 +300,11 @@ UNPACK
   sleep 3
   timeout 90 adb -s "$SERIAL" shell am start -n "$COMP" >/dev/null 2>&1 || true
   sleep 10
+  # Let the app's first run finish, then prove the ARM shell again on
+  # a quiet device, with coreutils fully installed this time.
+  sleep 45
+  echo "=== arm bash proof after relaunch" >> logs/app-arm-proof.txt
+  timeout 180 adb -s "$SERIAL" shell run-as com.termux sh /data/local/tmp/armproof.sh 2>&1 | tee -a logs/app-arm-proof.txt || true
 fi
 # The cloud runner has no GPU, so the first frame can take a while and
 # screencap can come back all black. Wait as long as the dispatch asks,
