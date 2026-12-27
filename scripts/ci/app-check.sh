@@ -221,7 +221,17 @@ cd /data/data/com.termux/files || exit 1
 rm -rf usr
 mkdir -p usr
 cd usr || exit 1
-tar xf /data/local/tmp/termux-prefix.tar || { echo "tar failed"; exit 2; }
+# The tar holds the host owner (uid 1001) and the guest tar tries to
+# chown every entry to it. As the app user that chown is refused, so
+# tar prints one error per file and exits 2 even though the files
+# landed (run 47: 120M on disk, bin/bash there). Do not stop on the
+# exit code. Use --no-same-owner when the tar knows it, then fall back
+# to a plain extract, and judge only by what is on disk.
+tar xf /data/local/tmp/termux-prefix.tar --no-same-owner >/dev/null 2>&1 || true
+if [ ! -f /data/data/com.termux/files/usr/bin/login ]; then
+  tar xf /data/local/tmp/termux-prefix.tar 2>&1 | tail -3
+fi
+echo "files unpacked: $(find . -type f | wc -l)"
 if [ -f /data/local/tmp/termux-prefix-links.txt ]; then
   n=0
   while IFS= read -r line; do
@@ -233,7 +243,8 @@ if [ -f /data/local/tmp/termux-prefix-links.txt ]; then
   done < /data/local/tmp/termux-prefix-links.txt
   echo "links made: $n"
 fi
-test -x /data/data/com.termux/files/usr/bin/bash && echo PREFIX_READY
+ls -l bin/login bin/bash bin/sh 2>&1
+test -x /data/data/com.termux/files/usr/bin/bash && [ -f /data/data/com.termux/files/usr/bin/login ] && echo PREFIX_READY
 UNPACK
     adb -s "$SERIAL" shell am force-stop com.termux >/dev/null 2>&1 || true
     sleep 2
@@ -250,7 +261,9 @@ UNPACK
   else
     echo "could not download the bootstrap from $BOOT_URL" | tee -a logs/app-bootstrap.txt
   fi
-  if timeout 60 adb -s "$SERIAL" shell run-as com.termux test -x /data/data/com.termux/files/usr/bin/bash 2>/dev/null; then
+  # bin/sh is one of the links the unpack makes, so this also proves the
+  # link step ran (a bare bash is there but unusable without the links).
+  if timeout 60 adb -s "$SERIAL" shell run-as com.termux test -x /data/data/com.termux/files/usr/bin/sh 2>/dev/null; then
     echo "termux prefix ready from the pushed bootstrap" | tee -a logs/app-bootstrap.txt
     PREFIX_OK=yes
     # The real ARM proof: run the arm64 bash from the prefix as the
