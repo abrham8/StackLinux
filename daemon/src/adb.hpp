@@ -57,6 +57,10 @@ struct Adb {
            r.out.find("failed") == std::string::npos;
   }
   void disconnect(const std::string& s) const { sl::run({adb_bin(), "disconnect", s}, 8000); }
+  // Drop and restart the host adb server: a wedged server reports a transport it
+  // never brings back online.
+  void kill_server() const { sl::run({adb_bin(), "kill-server"}, 15000); }
+  void start_server() const { sl::run({adb_bin(), "start-server"}, 30000); }
   std::string state(int timeout_ms = 10000) const {
     auto r = run({"get-state"}, timeout_ms);
     return trim(r.out);
