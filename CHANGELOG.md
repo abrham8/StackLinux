@@ -18,6 +18,13 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the boot check now gives Termux its setup files from the host instead of
+  the guest's slow network. Run 43 pushed the 36 MB bootstrap zip in 50 s, but
+  the guest `tar` is toybox tar and read no gzip (`invalid tar format`), so the
+  prefix never landed. The check unpacks the zip on the host, turns
+  `SYMLINKS.txt` into real links, pushes one plain tar, extracts it as the app
+  user, and proves the ARM layer with the pushed arm64 `bash` and its own
+  `libhoudini` maps.
 - Fixed: `scripts/install-houdini.sh` kept the image's own
   `/system/fake-libs{,64}/libart.so` stubs. Those belong to the image's other
   native bridge, and Houdini then refused to start
