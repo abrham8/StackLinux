@@ -6,6 +6,11 @@
 # Why Houdini and not libndk: libndk needs Android 11 (API 30) or newer, and the
 # beta image is Android 9 (API 28). Houdini 9.0 has both arm64 and arm32, so
 # arm64-only games (for example Roblox mobile) can install and run.
+#
+# Note: the ramdisk default.prop wins over build.prop at boot. The stock
+# Android 9 ramdisk sets its own native bridge (libnb.so), so the build.prop
+# line is ignored unless the ramdisk default.prop is patched too. Use
+# --no-ramdisk or STACKLINUX_HOUDINI_RAMDISK=0 to skip that patch.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +25,7 @@ IMAGE="${STACKLINUX_SYSTEM_IMG:-$ROOT/data/iso-build/system.img}"
 WORK="${STACKLINUX_HOUDINI_DIR:-$ROOT/data/houdini}"
 ABI=both
 RAMDISKS=()
+RAMDISK_PATCH=1
 DRY_RUN=0
 GROW=1
 VERIFY=0
@@ -27,6 +33,14 @@ KEEP=0
 
 # Free space to keep free after the copy. ext4 needs room to work.
 MARGIN_MB=48
+
+# Same label as the stock /system/bin and /system/lib* files.
+SELINUX_CONTEXT="u:object_r:system_file:s0"
+
+# Env switch to skip the ramdisk default.prop patch. The default stays on.
+case "${STACKLINUX_HOUDINI_RAMDISK:-1}" in
+  0|no|false|off|skip) RAMDISK_PATCH=0 ;;
+esac
 
 usage() {
   cat <<'EOF'
@@ -45,6 +59,8 @@ Options:
                     (default: data/houdini)
   --ramdisk PATH    also set the native bridge in this ramdisk default.prop
                     (repeatable; the ramdisk overrides build.prop at boot)
+  --no-ramdisk      skip the ramdisk default.prop patch (same as
+                    STACKLINUX_HOUDINI_RAMDISK=0)
   --no-grow         do not grow the image when it has too little free space
   --verify          only check what is in the image, change nothing
   --dry-run         print the plan, change nothing
@@ -59,6 +75,7 @@ Examples:
 Environment:
   STACKLINUX_SYSTEM_IMG   same as --image
   STACKLINUX_HOUDINI_DIR  same as --work
+  STACKLINUX_HOUDINI_RAMDISK  0 skips the ramdisk default.prop patch
 EOF
 }
 
@@ -68,6 +85,7 @@ while [ "$#" -gt 0 ]; do
     --abi) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; ABI="$2"; shift 2 ;;
     --work) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; WORK="$2"; shift 2 ;;
     --ramdisk) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; RAMDISKS+=("$2"); shift 2 ;;
+    --no-ramdisk) RAMDISK_PATCH=0; shift ;;
     --no-grow) GROW=0; shift ;;
     --verify) VERIFY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -222,6 +240,16 @@ stage_payload() {
 
 payload_bytes() { du -sb --apparent-size "$1" | cut -f1; }
 
+# debugfs has no sif field for extended attributes, so write the
+# security.selinux xattr with ea_set. The value ends in a NUL byte, like the
+# label that libselinux writes.
+selinux_value_file() {
+  local f
+  f="$(mktemp)"
+  printf '%s\0' "$SELINUX_CONTEXT" > "$f"
+  printf '%s' "$f"
+}
+
 # Relative paths of the staged files, one per line.
 staged_files() { (cd "$1" && find . -type f | sed 's|^\./||' | sort); }
 staged_dirs() { (cd "$1" && find . -mindepth 1 -type d | sed 's|^\./||' | sort); }
@@ -268,7 +296,9 @@ patch_build_prop() {
   debugfs -w -R "sif $prefix/build.prop mode 0100600" "$IMAGE" >/dev/null 2>&1
   debugfs -w -R "sif $prefix/build.prop uid 0" "$IMAGE" >/dev/null 2>&1
   debugfs -w -R "sif $prefix/build.prop gid 0" "$IMAGE" >/dev/null 2>&1
-  rm -f "$bp"
+  local sel; sel="$(selinux_value_file)"
+  debugfs -w -R "ea_set -f $sel $prefix/build.prop security.selinux" "$IMAGE" >/dev/null 2>&1
+  rm -f "$bp" "$sel"
 }
 
 # ---------------------------------------------------------------- init service
@@ -276,8 +306,9 @@ patch_build_prop() {
 # boot. enable_nativebridge does that; this init service runs it once Android
 # starts, before any app is launched.
 write_binfmt_init() {
-  local prefix="$1" rc
+  local prefix="$1" rc sel
   rc="$(mktemp)"
+  sel="$(selinux_value_file)"
   cat > "$rc" <<'EOF'
 # StackLinux ARM translation (added by scripts/install-houdini.sh).
 # Registers the Houdini binfmt_misc entries on every boot. They are kernel
@@ -289,11 +320,12 @@ EOF
     debugfs -w -R "rm $prefix/etc/init/stacklinux-houdini.rc" "$IMAGE" >/dev/null 2>&1
     debugfs -w -R "write $rc $prefix/etc/init/stacklinux-houdini.rc" "$IMAGE" >/dev/null 2>&1
     debugfs -w -R "sif $prefix/etc/init/stacklinux-houdini.rc mode 0100644" "$IMAGE" >/dev/null 2>&1
+    debugfs -w -R "ea_set -f $sel $prefix/etc/init/stacklinux-houdini.rc security.selinux" "$IMAGE" >/dev/null 2>&1
     say "added the boot service $prefix/etc/init/stacklinux-houdini.rc"
   else
     say "WARN: no $prefix/etc/init folder, so binfmt is not registered at boot"
   fi
-  rm -f "$rc"
+  rm -f "$rc" "$sel"
 }
 
 # ---------------------------------------------------------------- verify
@@ -349,20 +381,27 @@ EOF
   done
 
   # A ramdisk default.prop that still names another bridge beats the build.prop.
-  for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
-    if [ ! -s "$rd" ]; then
-      printf '  MISS ramdisk %s (not found)\n' "$rd"
-      bad=1
-      continue
-    fi
-    python3 "$ROOT/scripts/patch-default-prop.py" "$rd" --check \
-      ro.dalvik.vm.native.bridge=libhoudini.so >/dev/null 2>&1
-    case $? in
-      0) printf '  OK   ramdisk %s sets libhoudini.so\n' "$rd" ;;
-      1) printf '  MISS ramdisk %s does not set libhoudini.so\n' "$rd"; bad=1 ;;
-      *) printf '  OK   ramdisk %s has no default.prop (nothing overrides build.prop)\n' "$rd" ;;
-    esac
-  done
+  if [ "$RAMDISK_PATCH" = 0 ]; then
+    printf '  SKIP ramdisk default.prop patch was not applied (--no-ramdisk / STACKLINUX_HOUDINI_RAMDISK=0)\n'
+  elif [ "${#RAMDISKS[@]}" = 0 ]; then
+    printf '  SKIP ramdisk default.prop patch was not applied (no --ramdisk given)\n'
+  else
+    printf '  INFO ramdisk default.prop patch was applied to the ramdisk(s)\n'
+    for rd in "${RAMDISKS[@]}"; do
+      if [ ! -s "$rd" ]; then
+        printf '  MISS ramdisk %s (not found)\n' "$rd"
+        bad=1
+        continue
+      fi
+      python3 "$ROOT/scripts/patch-default-prop.py" "$rd" --check \
+        ro.dalvik.vm.native.bridge=libhoudini.so >/dev/null 2>&1
+      case $? in
+        0) printf '  OK   ramdisk %s sets libhoudini.so\n' "$rd" ;;
+        1) printf '  MISS ramdisk %s does not set libhoudini.so\n' "$rd"; bad=1 ;;
+        *) printf '  OK   ramdisk %s has no default.prop (nothing overrides build.prop)\n' "$rd" ;;
+      esac
+    done
+  fi
   if [ "$bad" = 0 ]; then
     say "PASS: Houdini and the ARM properties are in the image"
   else
@@ -389,7 +428,11 @@ say "ABI: $ABI"
 if [ "$DRY_RUN" = 1 ]; then
   say "plan: download Houdini $FOLDER (pin ${PIN:0:12}), stage the $ABI files,"
   say "      write them into the image with debugfs, patch build.prop,"
-  say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
+  if [ "$RAMDISK_PATCH" = 1 ]; then
+    say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
+  else
+    say "      skip the ramdisk default.prop patch,"
+  fi
   say "      add the binfmt boot service, then print what changed."
   say "dry run: nothing was changed"
   exit 0
@@ -453,8 +496,9 @@ for d in $MKDIRS; do
 done
 
 # One debugfs run for all the files: remove any older copy, write the new one,
-# then set owner and mode to what upstream asks for.
+# then set owner, mode and SELinux label to what upstream asks for.
 CMDS="$(mktemp)"
+SELCTX="$(selinux_value_file)"
 {
   printf '%s\n' "$FILES" | while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -463,11 +507,12 @@ CMDS="$(mktemp)"
     printf 'sif %s/%s mode %s\n' "$PREFIX" "$f" "$(staged_mode "$f")"
     printf 'sif %s/%s uid 0\n' "$PREFIX" "$f"
     printf 'sif %s/%s gid 0\n' "$PREFIX" "$f"
+    printf 'ea_set -f %s %s/%s security.selinux\n' "$SELCTX" "$PREFIX" "$f"
   done
 } > "$CMDS"
 say "writing $COUNT files into the image (this takes a moment)"
 debugfs -w -f "$CMDS" "$IMAGE" >/dev/null 2>&1 || die "debugfs could not write the files"
-rm -f "$CMDS"
+rm -f "$CMDS" "$SELCTX"
 
 patch_build_prop "$PREFIX"
 write_binfmt_init "$PREFIX"
@@ -475,15 +520,19 @@ write_binfmt_init "$PREFIX"
 # The ramdisk default.prop wins over build.prop, so the bridge has to be set
 # in both places. The stock Android 9 ramdisk says libnb.so and that silently
 # wins, even with the build.prop line in place.
-for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
-  [ -s "$rd" ] || { say "note: ramdisk $rd is missing, so its default.prop was not patched"; continue; }
-  if python3 "$ROOT/scripts/patch-default-prop.py" "$rd" \
-       ro.dalvik.vm.native.bridge=libhoudini.so ro.enable.native.bridge.exec=1; then
-    say "patched the ramdisk default.prop in $rd"
-  else
-    say "WARN: could not patch the ramdisk default.prop in $rd (the build.prop line is set)"
-  fi
-done
+if [ "$RAMDISK_PATCH" = 0 ]; then
+  say "skipped the ramdisk default.prop patch (--no-ramdisk / STACKLINUX_HOUDINI_RAMDISK=0)"
+else
+  for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
+    [ -s "$rd" ] || { say "note: ramdisk $rd is missing, so its default.prop was not patched"; continue; }
+    if python3 "$ROOT/scripts/patch-default-prop.py" "$rd" \
+         ro.dalvik.vm.native.bridge=libhoudini.so ro.enable.native.bridge.exec=1; then
+      say "patched the ramdisk default.prop in $rd"
+    else
+      say "WARN: could not patch the ramdisk default.prop in $rd (the build.prop line is set)"
+    fi
+  done
+fi
 
 if [ "$ABI" = arm64 ] && [ "$(image_file_size "$PREFIX/lib/libhoudini.so")" = "0" ]; then
   say "note: the image still has the empty 32-bit placeholder, so 32-bit ARM apps will not run."
