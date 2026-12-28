@@ -292,6 +292,7 @@ jobs:
         if: inputs.apk_url != ''
         timeout-minutes: 55
         env:
+          STACKLINUX_APP_BUDGET_MINUTES: '45'
           STACKLINUX_APP_WAIT_MINUTES: ${{ inputs.app_wait_minutes }}
           APK_URL: ${{ inputs.apk_url }}
           APK_PACKAGE: ${{ inputs.apk_package }}
