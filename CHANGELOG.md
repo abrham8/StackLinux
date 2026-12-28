@@ -18,6 +18,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the boot check finds a Termux bootstrap when the pinned URL is gone.
+  Termux deletes its older bootstrap release tags, and run 65 hit a 404 on the
+  pinned one, so no prefix was pushed and the ARM proof never ran. If the
+  dispatch URL fails, the run now takes
+  `releases/latest/download/bootstrap-aarch64.zip` from termux-packages.
 - Fixed: the boot check now recovers the host adb link. When the guest goes
   "device offline", the app step reconnects the TCP link (adb disconnect plus
   adb connect, three tries) and only restarts the host adb server if that fails,
