@@ -130,9 +130,13 @@ jobs:
           set -u
           export SL_HOME="$PWD/data"
           mkdir -p logs "$SL_HOME"
-          # Give the daemon the same boot budget as this job, so it does not
-          # give up at its own default while the job is still waiting.
-          BOOT_MS=$(( ${BOOT_MINUTES:-75} * 60000 ))
+          # The daemon gets half of this job's boot budget. When that first
+          # attempt runs out, boot_flow starts the guest once more with a fresh
+          # window of the same length, and the second attempt still fits inside
+          # the job wait below. With the full budget the job ended at the same
+          # moment as the daemon's first timeout, so the retry never ran
+          # (run 94).
+          BOOT_MS=$(( ${BOOT_MINUTES:-75} * 30000 ))
           export SL_BOOT_TIMEOUT_MS="$BOOT_MS"
           export SL_ADB_WAIT_MS="$BOOT_MS"
           # Images without a serial shell (Bliss OS 14) would waste the boot
