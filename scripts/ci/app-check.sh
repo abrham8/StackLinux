@@ -231,7 +231,17 @@ BOOT_URL="$BOOT_URL"
 PREFIX_OK=no
 if [ "$PKG" = "com.termux" ] && [ -n "$BOOT_URL" ] && ! over_budget; then
   echo "pushing the termux bootstrap from the host" | tee -a logs/app-bootstrap.txt
-  if timeout 300 curl -fsSL "$BOOT_URL" -o /tmp/termux-bootstrap.zip; then
+  # Termux deletes its older bootstrap release tags, so a pinned URL can
+  # turn into a 404 days later (run 65). Keep "latest" as a fallback.
+  BOOT_FALLBACK="https://github.com/termux/termux-packages/releases/latest/download/bootstrap-aarch64.zip"
+  if ! timeout 300 curl -fsSL "$BOOT_URL" -o /tmp/termux-bootstrap.zip; then
+    echo "bootstrap URL failed, trying $BOOT_FALLBACK" | tee -a logs/app-bootstrap.txt
+    if timeout 300 curl -fsSL "$BOOT_FALLBACK" -o /tmp/termux-bootstrap.zip; then
+      BOOT_URL="$BOOT_FALLBACK"
+      echo "bootstrap from the latest termux release" | tee -a logs/app-bootstrap.txt
+    fi
+  fi
+  if [ -s /tmp/termux-bootstrap.zip ]; then
     ls -l /tmp/termux-bootstrap.zip | tee -a logs/app-bootstrap.txt
     # The zip holds the Termux prefix itself (bin, usr, var and
     # SYMLINKS.txt). The guest tar is toybox tar and reads no gzip
