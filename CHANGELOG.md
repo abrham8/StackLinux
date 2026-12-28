@@ -19,11 +19,13 @@ Every release here is a beta. Download the newest beta tarball from the
 ## Unreleased
 
 - Fixed: the software display path no longer starves the guest. A QEMU
-  screendump runs inside the QEMU main loop and holds the guest while it copies
-  the frame, and the daemon asked for one as fast as the host could take it. In
-  boot checks 58 and 59 adbd dropped about a minute after the first dump and
-  stayed offline, even after the adb server restart. The dump now runs at 15 fps
-  (`SL_DUMP_FPS`, 1 to 60) and the guest runs between the dumps.
+  screendump runs inside the QEMU main loop and holds the guest (and the BQL)
+  while it copies the frame, so the guest can stall and adbd drops. Boot checks
+  58, 59, 60 and 61 all lost adb right after the first dump. The dump rate is
+  now 5 fps by default (`SL_DUMP_FPS`, 1 to 60), the loop sleeps three times as
+  long as the dump took (so dumps hold the guest at most 25% of the time), a
+  failing dump is retried before the daemon falls back to adb screencap, and the
+  log prints what the first dump cost in milliseconds.
 - Fixed: the app check keeps its own time budget (`STACKLINUX_APP_BUDGET_MINUTES`,
   45 in the boot check). The slow parts stop early, so the screenshot and the
   app state always land inside the step limit.
