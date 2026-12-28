@@ -6,6 +6,16 @@
 # STACKLINUX_APP_WAIT_MINUTES.
 set -u
 set -u
+# The step has a 55 min limit, and a step that runs to its limit is killed
+# before the screenshot and the app state are written. Keep a budget here
+# too, so the slow parts stop early and the important logs always land.
+STARTED="$(date +%s)"
+BUDGET_MIN="${STACKLINUX_APP_BUDGET_MINUTES:-45}"
+case "$BUDGET_MIN" in ''|*[!0-9]*) BUDGET_MIN=45 ;; esac
+DEADLINE=$(( STARTED + BUDGET_MIN * 60 ))
+budget_left() { echo $(( DEADLINE - $(date +%s) )); }
+over_budget() { [ "$(date +%s)" -ge "$DEADLINE" ]; }
+echo "time budget: ${BUDGET_MIN} min from $(date -u +%H:%M:%S)"
 export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
 PORT="$(python3 -c 'import json; print(json.load(open("logs/instance-input.json"))["instance"]["adb_port"])' 2>/dev/null || echo 15557)"
 SERIAL="127.0.0.1:$PORT"
@@ -79,6 +89,10 @@ else
   cp app/download app/app.apk
   for i in $(seq 1 10); do
     echo "install try $i"
+    if over_budget; then
+      echo "time budget reached; no more install tries" | tee logs/app-install.txt
+      break
+    fi
     adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee "logs/app-install-$i.txt" || true
     cp "logs/app-install-$i.txt" logs/app-install.txt
     if grep -qi '^Success' logs/app-install.txt; then break; fi
@@ -180,7 +194,7 @@ APID="$(cat logs/app-pid.txt)"
 # the shell is ready in a minute.
 BOOT_URL="$BOOT_URL"
 PREFIX_OK=no
-if [ "$PKG" = "com.termux" ] && [ -n "$BOOT_URL" ]; then
+if [ "$PKG" = "com.termux" ] && [ -n "$BOOT_URL" ] && ! over_budget; then
   echo "pushing the termux bootstrap from the host" | tee -a logs/app-bootstrap.txt
   if timeout 300 curl -fsSL "$BOOT_URL" -o /tmp/termux-bootstrap.zip; then
     ls -l /tmp/termux-bootstrap.zip | tee -a logs/app-bootstrap.txt
@@ -333,6 +347,11 @@ fi
 WAIT_MIN="${STACKLINUX_APP_WAIT_MINUTES:-0}"
 case "$WAIT_MIN" in ''|*[!0-9]*) WAIT_MIN=0 ;; esac
 if [ "$PREFIX_OK" = yes ]; then WAIT_MIN=0; fi
+LEFT_MIN=$(( $(budget_left) / 60 ))
+if [ "$LEFT_MIN" -lt "$WAIT_MIN" ]; then
+  echo "budget: waiting $LEFT_MIN min instead of $WAIT_MIN"
+  WAIT_MIN="$LEFT_MIN"
+fi
 if [ "$WAIT_MIN" -gt 0 ]; then
   echo "waiting up to $WAIT_MIN min for the app to draw and for the first run setup to end"
   # Termux finishes its bootstrap after the window is up, and the
@@ -399,13 +418,17 @@ echo "best app screen brightness: $BEST"
 # A lit screen means the app drew, so stop early next time.
 # A full logcat dump on a slow guest can run for minutes, so every
 # dump is bounded. The live capture already holds the whole run.
-timeout 240 adb -s "$SERIAL" shell logcat -d -t 4000 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
-cat logs/app-logcat.txt || true
-# Houdini says why it does or does not start in these lines.
-timeout 240 adb -s "$SERIAL" shell logcat -d -t 4000 2>/dev/null | grep -iE "houdini|nativebridge|binfmt" | tail -80 > logs/app-houdini-log.txt || true
-cat logs/app-houdini-log.txt || true
+if [ "$(budget_left)" -gt 180 ]; then
+  timeout 240 adb -s "$SERIAL" shell logcat -d -t 4000 2>/dev/null | grep -iE "$PKG|UnsatisfiedLink|nativebridge|FATAL EXCEPTION|beginning of crash|AndroidRuntime" | tail -120 > logs/app-logcat.txt || true
+  cat logs/app-logcat.txt || true
+  # Houdini says why it does or does not start in these lines.
+  timeout 240 adb -s "$SERIAL" shell logcat -d -t 4000 2>/dev/null | grep -iE "houdini|nativebridge|binfmt" | tail -80 > logs/app-houdini-log.txt || true
+  cat logs/app-houdini-log.txt || true
+fi
 kill "$LOGCAT_PID" 2>/dev/null || true
-timeout 240 adb -s "$SERIAL" shell dmesg 2>/dev/null | tail -400 > logs/app-dmesg-after-full.txt || true
+if [ "$(budget_left)" -gt 120 ]; then
+  timeout 240 adb -s "$SERIAL" shell dmesg 2>/dev/null | tail -400 > logs/app-dmesg-after-full.txt || true
+fi
 adb -s "$SERIAL" shell ls -l /data/tombstones > logs/app-tombstones.txt 2>/dev/null || true
 for t in $(adb -s "$SERIAL" shell ls /data/tombstones 2>/dev/null | tr -d '\r' | tail -3); do
   echo "=== $t ===" >> logs/app-tombstones.txt
