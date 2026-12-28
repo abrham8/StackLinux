@@ -210,7 +210,7 @@ daemon display path (`stream` or `screencap`, default `stream`), `SL_DECODE`
 (`auto`, `software`, `vaapi`), `SL_FFMPEG_THREADS` (`auto`, `1`, `2`),
 `SL_MAX_DECODERS` (default half the online CPU cores, at least 1 and at most 8),
 `SL_DUMP_FPS` (frames per second for the software display path, 1 to 60,
-default `5`), `SL_CPUS`, `SL_MEM` (MB),
+default `5`; `0` takes no frames at all, for a diagnosis run), `SL_CPUS`, `SL_MEM` (MB),
 `SL_RENDERER` (`auto`, `virgl`, `virtio`, `software`).
 Without
 `/dev/kvm` or a GPU node the script warns and still runs in software mode.

@@ -1651,6 +1651,13 @@ static void screencap_loop(Instance* I) {
   int dump_fps = 5;
   if (const char* e = getenv("SL_DUMP_FPS")) {
     int v = atoi(e);
+    if (v == 0) {
+      // Test switch: take no frames at all, so a boot check can show whether
+      // the frame reads themselves are what knocks adbd over on a software host.
+      logmsg("[" + I->id + "] frame capture disabled (SL_DUMP_FPS=0)");
+      while (I->running && I->display_on) sleep(1);
+      return;
+    }
     if (v >= 1 && v <= 60) dump_fps = v;
   }
   const int64_t dump_interval_ms = 1000 / dump_fps;

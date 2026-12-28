@@ -25,7 +25,12 @@ Every release here is a beta. Download the newest beta tarball from the
   now 5 fps by default (`SL_DUMP_FPS`, 1 to 60), the loop sleeps three times as
   long as the dump took (so dumps hold the guest at most 25% of the time), a
   failing dump is retried before the daemon falls back to adb screencap, and the
-  log prints what the first dump cost in milliseconds.
+  log prints what the first dump cost in milliseconds. `SL_DUMP_FPS=0` turns
+  frame capture off, for a boot check that shows whether the frame reads are
+  what hurt the guest.
+- Fixed: a guest that drops its adb link no longer skips the app step in the
+  boot check. The Houdini check is a diagnosis step, so it allows failure and
+  each of its adb calls gives up after 25 seconds instead of burning 15 minutes.
 - Fixed: the app check keeps its own time budget (`STACKLINUX_APP_BUDGET_MINUTES`,
   45 in the boot check). The slow parts stop early, so the screenshot and the
   app state always land inside the step limit.
