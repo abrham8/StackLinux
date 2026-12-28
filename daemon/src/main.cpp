@@ -1641,13 +1641,28 @@ static bool capture_screencap(Instance* I) {
 static void screencap_loop(Instance* I) {
   bool use_dump = true;
   bool dump_logged = false;
+  // A QMP screendump runs inside the QEMU main loop and holds the guest while
+  // it copies the whole framebuffer. Dumping as fast as the host can starves
+  // the guest: in boot checks 58 and 59 adbd dropped about a minute after the
+  // first dump and never came back, even after the adb server restart. Keep
+  // the dump rate low and let the guest run between the dumps.
+  int dump_fps = 15;
+  if (const char* e = getenv("SL_DUMP_FPS")) {
+    int v = atoi(e);
+    if (v >= 1 && v <= 60) dump_fps = v;
+  }
+  const int64_t dump_interval_ms = 1000 / dump_fps;
   while (I->running && I->display_on) {
     if (use_dump) {
+      int64_t t0 = now_ms();
       if (capture_screendump(I)) {
         if (!dump_logged) {
           dump_logged = true;
-          logmsg("[" + I->id + "] display source: qemu screendump (framebuffer read on the host)");
+          logmsg("[" + I->id + "] display source: qemu screendump (framebuffer read on the host, " +
+                 std::to_string(dump_fps) + " fps)");
         }
+        int64_t took = now_ms() - t0;
+        if (took < dump_interval_ms) usleep((useconds_t)((dump_interval_ms - took) * 1000));
         continue;
       }
       use_dump = false;
