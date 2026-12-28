@@ -1641,28 +1641,43 @@ static bool capture_screencap(Instance* I) {
 static void screencap_loop(Instance* I) {
   bool use_dump = true;
   bool dump_logged = false;
-  // A QMP screendump runs inside the QEMU main loop and holds the guest while
-  // it copies the whole framebuffer. Dumping as fast as the host can starves
-  // the guest: in boot checks 58 and 59 adbd dropped about a minute after the
-  // first dump and never came back, even after the adb server restart. Keep
-  // the dump rate low and let the guest run between the dumps.
-  int dump_fps = 15;
+  // A QMP screendump runs inside the QEMU main loop and holds the guest (and
+  // the BQL) while it copies the whole framebuffer. On a software host (TCG)
+  // the vCPUs need that lock to run, so dumping too often starves the guest:
+  // in boot checks 58, 59, 60 and 61 adbd dropped right after the first dump
+  // and never came back, even after the adb server restart. So: hold the dump
+  // busy at most 25% of the time (sleep 3x what the dump took), keep the frame
+  // rate low, and log what a dump costs so the next run shows it.
+  int dump_fps = 5;
   if (const char* e = getenv("SL_DUMP_FPS")) {
     int v = atoi(e);
     if (v >= 1 && v <= 60) dump_fps = v;
   }
   const int64_t dump_interval_ms = 1000 / dump_fps;
+  int64_t last_took = 0;
+  int64_t last_slow_log = 0;
+  int dump_fails = 0;
   while (I->running && I->display_on) {
     if (use_dump) {
       int64_t t0 = now_ms();
       if (capture_screendump(I)) {
+        dump_fails = 0;
+        last_took = now_ms() - t0;
         if (!dump_logged) {
           dump_logged = true;
           logmsg("[" + I->id + "] display source: qemu screendump (framebuffer read on the host, " +
-                 std::to_string(dump_fps) + " fps)");
+                 std::to_string(dump_fps) + " fps, first dump " + std::to_string(last_took) + " ms)");
+        } else if (last_took > 150 && now_ms() - last_slow_log > 30000) {
+          last_slow_log = now_ms();
+          logmsg("[" + I->id + "] slow screendump: " + std::to_string(last_took) + " ms");
         }
-        int64_t took = now_ms() - t0;
-        if (took < dump_interval_ms) usleep((useconds_t)((dump_interval_ms - took) * 1000));
+        // Let the guest run at least 3x longer than the dump took.
+        int64_t wait_ms = std::max(dump_interval_ms - last_took, last_took * 3);
+        if (wait_ms > 0) usleep((useconds_t)(std::min<int64_t>(wait_ms, 5000) * 1000));
+        continue;
+      }
+      if (++dump_fails < 3) {
+        usleep(1500 * 1000);
         continue;
       }
       use_dump = false;

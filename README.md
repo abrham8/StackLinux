@@ -210,7 +210,7 @@ daemon display path (`stream` or `screencap`, default `stream`), `SL_DECODE`
 (`auto`, `software`, `vaapi`), `SL_FFMPEG_THREADS` (`auto`, `1`, `2`),
 `SL_MAX_DECODERS` (default half the online CPU cores, at least 1 and at most 8),
 `SL_DUMP_FPS` (frames per second for the software display path, 1 to 60,
-default `15`), `SL_CPUS`, `SL_MEM` (MB),
+default `5`), `SL_CPUS`, `SL_MEM` (MB),
 `SL_RENDERER` (`auto`, `virgl`, `virtio`, `software`).
 Without
 `/dev/kvm` or a GPU node the script warns and still runs in software mode.
@@ -415,10 +415,12 @@ docker run -d --name redroid --privileged \
   On a host with no KVM and no GPU the daemon does not use the video stream.
   It reads frames from the QEMU frame buffer instead, because the software
   video stream stalls on those hosts and then wedges adb. Each frame read holds
-  the guest while QEMU copies it, so the rate is capped at 15 fps. Change the
-  cap with `SL_DUMP_FPS` (1 to 60) before you start the daemon. A higher value
-  gives a smoother picture and slows the guest down; a lower value does the
-  opposite. On a host with KVM the daemon keeps using the video stream.
+  the guest while QEMU copies it, so the rate is capped at 5 fps and the loop
+  waits three times as long as the last frame took. Change the cap with
+  `SL_DUMP_FPS` (1 to 60) before you start the daemon. A higher value gives a
+  smoother picture and slows the guest down; a lower value does the opposite.
+  The log line `slow screendump: N ms` shows what one frame costs. On a host
+  with KVM the daemon keeps using the video stream.
 - **The display stream stops updating.** The daemon now restarts the stream
   automatically when ffmpeg exits or frames stall, then falls back to
   screencap after three failed restarts. `display_error` in the API explains
