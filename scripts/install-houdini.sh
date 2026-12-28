@@ -26,6 +26,9 @@ WORK="${STACKLINUX_HOUDINI_DIR:-$ROOT/data/houdini}"
 ABI=both
 RAMDISKS=()
 RAMDISK_PATCH=1
+SERVICE_PARTS=1
+KEEP_SCRIPT=0
+KEEP_RC=0
 DRY_RUN=0
 GROW=1
 VERIFY=0
@@ -40,6 +43,18 @@ SELINUX_CONTEXT="u:object_r:system_file:s0"
 # Env switch to skip the ramdisk default.prop patch. The default stays on.
 case "${STACKLINUX_HOUDINI_RAMDISK:-1}" in
   0|no|false|off|skip) RAMDISK_PATCH=0 ;;
+esac
+
+# Env switch to install only the Houdini binaries and libs (no boot rc,
+# enable_nativebridge, binfmt entries or property patches).
+case "${STACKLINUX_HOUDINI_SERVICE:-1}" in
+  0|no|false|off|skip) SERVICE_PARTS=0 ;;
+esac
+case "${STACKLINUX_HOUDINI_SCRIPT:-0}" in
+  1|yes|true|on) KEEP_SCRIPT=1 ;;
+esac
+case "${STACKLINUX_HOUDINI_RC:-0}" in
+  1|yes|true|on) KEEP_RC=1 ;;
 esac
 
 usage() {
@@ -61,6 +76,11 @@ Options:
                     (repeatable; the ramdisk overrides build.prop at boot)
   --no-ramdisk      skip the ramdisk default.prop patch (same as
                     STACKLINUX_HOUDINI_RAMDISK=0)
+  --no-service      install binaries and libs only: skip the boot rc,
+                    enable_nativebridge, binfmt entries, build.prop and
+                    ramdisk property patches
+  --keep-script     with --no-service, keep /system/bin/enable_nativebridge
+  --keep-rc         with --no-service, keep the stacklinux-houdini.rc service
   --no-grow         do not grow the image when it has too little free space
   --verify          only check what is in the image, change nothing
   --dry-run         print the plan, change nothing
@@ -76,6 +96,9 @@ Environment:
   STACKLINUX_SYSTEM_IMG   same as --image
   STACKLINUX_HOUDINI_DIR  same as --work
   STACKLINUX_HOUDINI_RAMDISK  0 skips the ramdisk default.prop patch
+  STACKLINUX_HOUDINI_SERVICE  0 installs only binaries and libs
+  STACKLINUX_HOUDINI_SCRIPT   1 keeps enable_nativebridge with SERVICE=0
+  STACKLINUX_HOUDINI_RC       1 keeps the boot rc service with SERVICE=0
 EOF
 }
 
@@ -86,6 +109,9 @@ while [ "$#" -gt 0 ]; do
     --work) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; WORK="$2"; shift 2 ;;
     --ramdisk) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; RAMDISKS+=("$2"); shift 2 ;;
     --no-ramdisk) RAMDISK_PATCH=0; shift ;;
+    --no-service) SERVICE_PARTS=0; shift ;;
+    --keep-script) KEEP_SCRIPT=1; shift ;;
+    --keep-rc) KEEP_RC=1; shift ;;
     --no-grow) GROW=0; shift ;;
     --verify) VERIFY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -334,39 +360,47 @@ verify_image() {
   local bp; bp="$(mktemp)"
   debugfs -R "dump $prefix/build.prop $bp" "$IMAGE" >/dev/null 2>&1
   local bad=0
-  say "build.prop at $prefix/build.prop"
-  while IFS= read -r prop; do
-    if grep -qxF "$prop" "$bp"; then
-      printf '  OK   %s\n' "$prop"
-    else
-      printf '  MISS %s\n' "$prop"
-      bad=1
-    fi
-  done <<'EOF'
+  if [ "$SERVICE_PARTS" = 1 ]; then
+    say "build.prop at $prefix/build.prop"
+    while IFS= read -r prop; do
+      if grep -qxF "$prop" "$bp"; then
+        printf '  OK   %s\n' "$prop"
+      else
+        printf '  MISS %s\n' "$prop"
+        bad=1
+      fi
+    done <<'EOF'
 ro.dalvik.vm.native.bridge=libhoudini.so
 ro.enable.native.bridge.exec=1
 ro.dalvik.vm.isa.arm=x86
 ro.dalvik.vm.isa.arm64=x86_64
 EOF
-  # A second, older line with 0 would be read after the good one by some
-  # loaders, so refuse it instead of hoping.
-  if grep -qx 'ro\.enable\.native\.bridge\.exec=0' "$bp"; then
-    printf '  MISS ro.enable.native.bridge.exec=0 is still in build.prop\n'
-    bad=1
+    # A second, older line with 0 would be read after the good one by some
+    # loaders, so refuse it instead of hoping.
+    if grep -qx 'ro\.enable\.native\.bridge\.exec=0' "$bp"; then
+      printf '  MISS ro.enable.native.bridge.exec=0 is still in build.prop\n'
+      bad=1
+    fi
+    local abis; abis="$(grep '^ro\.product\.cpu\.abilist=' "$bp" | head -1)"
+    case "$abis" in
+      *arm64-v8a*|*armeabi-v7a*) printf '  OK   %s\n' "$abis" ;;
+      *) printf '  MISS an ARM ABI in: %s\n' "${abis:-<none>}"; bad=1 ;;
+    esac
+  else
+    printf '  SKIP build.prop property patch (service parts disabled)\n'
   fi
-  local abis; abis="$(grep '^ro\.product\.cpu\.abilist=' "$bp" | head -1)"
-  case "$abis" in
-    *arm64-v8a*|*armeabi-v7a*) printf '  OK   %s\n' "$abis" ;;
-    *) printf '  MISS an ARM ABI in: %s\n' "${abis:-<none>}"; bad=1 ;;
-  esac
   rm -f "$bp"
 
   # Check only the parts that this image has: the arm64 half, the arm32 half,
   # or both.
   local f arch64=0 arch32=0
   local -a want=()
-  has_arch64 "$prefix" && { arch64=1; want+=(/lib64/libhoudini.so /bin/houdini64 /lib64/arm64/libc.so /etc/binfmt_misc/arm64_dyn); }
-  has_arch32 "$prefix" && { arch32=1; want+=(/lib/libhoudini.so /bin/houdini /lib/arm/libc.so /etc/binfmt_misc/arm_dyn); }
+  has_arch64 "$prefix" && { arch64=1; want+=(/lib64/libhoudini.so /bin/houdini64 /lib64/arm64/libc.so); }
+  has_arch32 "$prefix" && { arch32=1; want+=(/lib/libhoudini.so /bin/houdini /lib/arm/libc.so); }
+  if [ "$SERVICE_PARTS" = 1 ]; then
+    [ "$arch64" = 1 ] && want+=(/etc/binfmt_misc/arm64_dyn)
+    [ "$arch32" = 1 ] && want+=(/etc/binfmt_misc/arm_dyn)
+  fi
   if [ "$arch64" = 0 ] && [ "$arch32" = 0 ]; then
     printf '  MISS libhoudini.so in /lib and /lib64\n'
     bad=1
@@ -381,7 +415,9 @@ EOF
   done
 
   # A ramdisk default.prop that still names another bridge beats the build.prop.
-  if [ "$RAMDISK_PATCH" = 0 ]; then
+  if [ "$SERVICE_PARTS" = 0 ]; then
+    printf '  SKIP ramdisk default.prop patch was not applied (service parts disabled)\n'
+  elif [ "$RAMDISK_PATCH" = 0 ]; then
     printf '  SKIP ramdisk default.prop patch was not applied (--no-ramdisk / STACKLINUX_HOUDINI_RAMDISK=0)\n'
   elif [ "${#RAMDISKS[@]}" = 0 ]; then
     printf '  SKIP ramdisk default.prop patch was not applied (no --ramdisk given)\n'
@@ -427,19 +463,35 @@ say "image: $IMAGE"
 say "ABI: $ABI"
 if [ "$DRY_RUN" = 1 ]; then
   say "plan: download Houdini $FOLDER (pin ${PIN:0:12}), stage the $ABI files,"
-  say "      write them into the image with debugfs, patch build.prop,"
-  if [ "$RAMDISK_PATCH" = 1 ]; then
-    say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
+  say "      write them into the image with debugfs,"
+  if [ "$SERVICE_PARTS" = 0 ]; then
+    say "      skip the boot rc, binfmt entries and property patches (--no-service),"
   else
-    say "      skip the ramdisk default.prop patch,"
+    say "      patch build.prop,"
+    if [ "$RAMDISK_PATCH" = 1 ]; then
+      say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
+    else
+      say "      skip the ramdisk default.prop patch,"
+    fi
+    say "      add the binfmt boot service,"
   fi
-  say "      add the binfmt boot service, then print what changed."
+  say "      then print what changed."
   say "dry run: nothing was changed"
   exit 0
 fi
 
 fetch_payload
 STAGE="$(stage_payload)"
+if [ "$SERVICE_PARTS" = 0 ]; then
+  if [ "$KEEP_SCRIPT" = 1 ]; then
+    say "boot parts disabled: keeping /system/bin/enable_nativebridge only"
+  else
+    rm -f "$STAGE/bin/enable_nativebridge"
+    say "boot parts disabled: installing binaries and libs only"
+  fi
+  rm -rf "$STAGE/etc/binfmt_misc"
+  say "no rc service, binfmt entries, build.prop or ramdisk changes"
+fi
 DIRS="$(staged_dirs "$STAGE")"
 BYTES="$(payload_bytes "$STAGE")"
 
@@ -496,7 +548,7 @@ for d in $MKDIRS; do
 done
 
 # One debugfs run for all the files: remove any older copy, write the new one,
-# then set owner, mode and SELinux label to what upstream asks for.
+# then set owner and mode to what upstream asks for.
 CMDS="$(mktemp)"
 SELCTX="$(selinux_value_file)"
 {
@@ -514,13 +566,24 @@ say "writing $COUNT files into the image (this takes a moment)"
 debugfs -w -f "$CMDS" "$IMAGE" >/dev/null 2>&1 || die "debugfs could not write the files"
 rm -f "$CMDS" "$SELCTX"
 
-patch_build_prop "$PREFIX"
-write_binfmt_init "$PREFIX"
+if [ "$SERVICE_PARTS" = 1 ]; then
+  patch_build_prop "$PREFIX"
+  write_binfmt_init "$PREFIX"
+else
+  say "skipped build.prop properties (--no-service)"
+  if [ "$KEEP_RC" = 1 ]; then
+    write_binfmt_init "$PREFIX"
+  else
+    say "skipped the binfmt boot service (--no-service)"
+  fi
+fi
 
 # The ramdisk default.prop wins over build.prop, so the bridge has to be set
 # in both places. The stock Android 9 ramdisk says libnb.so and that silently
 # wins, even with the build.prop line in place.
-if [ "$RAMDISK_PATCH" = 0 ]; then
+if [ "$SERVICE_PARTS" = 0 ]; then
+  say "skipped the ramdisk default.prop patch (--no-service)"
+elif [ "$RAMDISK_PATCH" = 0 ]; then
   say "skipped the ramdisk default.prop patch (--no-ramdisk / STACKLINUX_HOUDINI_RAMDISK=0)"
 else
   for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
