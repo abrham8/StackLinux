@@ -18,6 +18,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the boot check now recovers the host adb link. When the guest goes
+  "device offline", the app step reconnects the TCP link (adb disconnect plus
+  adb connect, three tries) and only restarts the host adb server if that fails,
+  then carries on with the install or the launch. Before, one offline link used
+  up every install try and the run ended with no app data.
 - Fixed: the software display path no longer starves the guest. A QEMU
   screendump runs inside the QEMU main loop and holds the guest (and the BQL)
   while it copies the frame, so the guest can stall and adbd drops. Boot checks

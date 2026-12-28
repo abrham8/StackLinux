@@ -22,6 +22,32 @@ SERIAL="127.0.0.1:$PORT"
 adb connect "$SERIAL" >/dev/null 2>&1 || true
 adb -s "$SERIAL" wait-for-device || true
 
+# The host adb link can drop on a slow guest and stay "device offline"
+# until the host side reconnects. Try a plain reconnect first; only
+# restart the host adb server if that fails three times.
+adb_state() { adb -s "$SERIAL" get-state 2>/dev/null | tr -d '\r'; }
+adb_recover() {
+  echo "adb link recovery: reconnect $SERIAL"
+  adb disconnect "$SERIAL" >/dev/null 2>&1 || true
+  sleep 2
+  for k in 1 2 3; do
+    adb connect "$SERIAL" >/dev/null 2>&1 || true
+    ST="$(adb_state)"
+    echo "  reconnect $k: state=${ST:-none}"
+    if [ "$ST" = "device" ]; then return 0; fi
+    sleep 5
+  done
+  echo "adb link recovery: restart host adb server"
+  adb kill-server >/dev/null 2>&1 || true
+  sleep 2
+  adb start-server >/dev/null 2>&1 || true
+  sleep 3
+  adb connect "$SERIAL" >/dev/null 2>&1 || true
+  ST="$(adb_state)"
+  echo "  after server restart: state=${ST:-none}"
+  [ "$ST" = "device" ]
+}
+
 # The guest framework can restart on a slow machine. Wait until the
 # package service answers before an install, otherwise adb only says
 # "Can't find service: package" and the run tells us nothing.
@@ -96,6 +122,10 @@ else
     adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee "logs/app-install-$i.txt" || true
     cp "logs/app-install-$i.txt" logs/app-install.txt
     if grep -qi '^Success' logs/app-install.txt; then break; fi
+    # "device offline" is a host-side link fault, not a guest fault.
+    if grep -qi 'offline' logs/app-install.txt && ! over_budget; then
+      adb_recover || true
+    fi
     SVC="$(adb -s "$SERIAL" shell service check package 2>/dev/null | tr -d '\r')"
     echo "package service after try $i: $SVC"
     # Let a restarted framework come back before the next try.
@@ -130,6 +160,11 @@ fi
 # Keep the live logcat running through the launch, so a crash on
 # start lands in logs/app-live-logcat.txt. Launch the way the
 # launcher does: resolve the entry activity, then am start.
+PRE_LAUNCH_STATE="$(adb_state)"
+if [ "$PRE_LAUNCH_STATE" != "device" ]; then
+  echo "adb state before launch: ${PRE_LAUNCH_STATE:-none}, recovering"
+  adb_recover || true
+fi
 COMP="$(adb -s "$SERIAL" shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tr -d '\r' | tail -1)"
 echo "launcher component: $COMP" | tee logs/app-launch.txt
 : > logs/app-pid.txt
