@@ -57,6 +57,9 @@ on:
       dump_fps:
         description: Frame reads per second for the software display (5 = default, 0 = take no frames at all)
         default: "5"
+      frame_source:
+        description: Display frame source (empty = default, vnc, screendump, adb)
+        default: ""
 
 jobs:
   boot:
@@ -122,6 +125,7 @@ jobs:
           MEM_MB: ${{ inputs.mem_mb }}
           SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
           SL_DUMP_FPS: ${{ inputs.dump_fps }}
+          SL_FRAME_SOURCE: ${{ inputs.frame_source }}
         run: |
           set -u
           export SL_HOME="$PWD/data"

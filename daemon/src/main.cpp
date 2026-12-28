@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/sysinfo.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #include "adb.hpp"
@@ -418,6 +419,7 @@ struct Instance {
   int64_t start_ms = 0, boot_ms = 0, boot_deadline_ms = 0;
   bool boot_completed = false;
   std::string gpu_used, accel_used;
+  int vnc_port = 0;  // loopback TCP port of the QEMU VNC server (software display source)
   std::string display_path = "none";  // stream | screencap | none
   std::string decode_mode = "none";   // software | vaapi | none
   std::string display_error;
@@ -584,6 +586,29 @@ static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_m
   return acc.find(pat) != std::string::npos;
 }
 
+// Pick a free QEMU VNC display number (0..99) whose TCP port 5900+d is free.
+// QEMU's -vnc host:d takes a display number, not a raw TCP port.
+static int pick_free_vnc_display(int avoid_a, int avoid_b, int* out_port) {
+  for (int d = 0; d < 100; ++d) {
+    int port = 5900 + d;
+    if (port == avoid_a || port == avoid_b) continue;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons((uint16_t)port);
+    bool ok = bind(fd, (struct sockaddr*)&sa, sizeof(sa)) == 0;
+    close(fd);
+    if (ok) {
+      if (out_port) *out_port = port;
+      return d;
+    }
+  }
+  return -1;
+}
+
 static void boot_flow(Instance* I) {
   auto setstate = [&](const std::string& s, const std::string& err = "") {
     std::lock_guard<std::mutex> lk(I->mu);
@@ -631,7 +656,18 @@ static void boot_flow(Instance* I) {
     if (remaining_boot_ms() == 0) { timeout_failure(); return; }
     if (mk.exit_code != 0) { setstate("error", "mkfs.ext4 failed: " + trim(mk.err)); I->running = false; return; }
   }
-  for (auto f : {"qmp.sock", "serial.sock", "vm.pid"}) unlink((rd + "/" + f).c_str());
+  for (auto f : {"qmp.sock", "serial.sock", "vm.pid", "vnc.port"}) unlink((rd + "/" + f).c_str());
+  int vnc_port = 0;
+  int vnc_display = pick_free_vnc_display(I->adb_port, I->scrcpy_port, &vnc_port);
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    I->vnc_port = vnc_display >= 0 ? vnc_port : 0;
+  }
+  if (vnc_display >= 0) {
+    write_file(rd + "/vnc.port", std::to_string(vnc_port) + "\n");
+  } else {
+    logmsg("[" + I->id + "] could not pick a free VNC port");
+  }
   bool kvm = kvm_usable() && !I->accel_fallback_attempted;
   const char* accel_env = getenv("SL_ACCEL");
   if (accel_env && *accel_env) kvm = std::string(accel_env) == "kvm";
@@ -729,6 +765,11 @@ static void boot_flow(Instance* I) {
                            "-display", "none",
                            "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
                            "-device", "usb-kbd,bus=xhci.0"});
+  // VNC is a separate QEMU display flag. It lets the daemon read the frame
+  // buffer over RFB without a QMP screendump inside the QEMU main loop.
+  if (vnc_display >= 0) {
+    argv.insert(argv.end(), {"-vnc", "127.0.0.1:" + std::to_string(vnc_display)});
+  }
   {
     auto g = split(gpu, ' ');
     argv.insert(argv.end(), g.begin(), g.end());
@@ -810,7 +851,8 @@ static void boot_flow(Instance* I) {
     return true;
   };
   logmsg("[" + I->id + "] starting qemu (" + accel + ", " + gpu + ", " + std::to_string(I->cpus) + " vcpu, " +
-         std::to_string(I->mem_mb) + " MB, cpu " + (kvm ? host_cpu : cpu_model) + ")");
+         std::to_string(I->mem_mb) + " MB, cpu " + (kvm ? host_cpu : cpu_model) +
+         (vnc_display >= 0 ? ", vnc 127.0.0.1:" + std::to_string(vnc_port) : std::string()) + ")");
   {
     std::string cmd;
     for (const auto& a : argv) { if (!cmd.empty()) cmd += ' '; cmd += a; }
@@ -1549,6 +1591,207 @@ static void store_frame(Instance* I, const unsigned char* rgba, int w, int h, in
   I->last_frame_wall = wall_ms();
 }
 
+// Minimal RFB (VNC) client for the software display path. QEMU serves the
+// frame buffer over VNC, and reading it does not take the QEMU main loop lock,
+// so the guest keeps running while frames are captured.
+struct RfbClient {
+  int fd = -1;
+  int width = 0, height = 0;
+  std::vector<uint8_t> fb;  // persistent BGRX (little-endian XRGB) frame buffer
+
+  ~RfbClient() { close_conn(); }
+  void close_conn() { if (fd >= 0) { close(fd); fd = -1; } }
+
+  static uint16_t be16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
+  static uint32_t be32(const uint8_t* p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+  }
+  static void put16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)(v & 0xff); }
+  static void put32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+  }
+
+  bool read_exact(void* dst, size_t n) {
+    uint8_t* p = (uint8_t*)dst;
+    size_t got = 0;
+    while (got < n) {
+      ssize_t k = recv(fd, p + got, n - got, 0);
+      if (k > 0) { got += (size_t)k; continue; }
+      if (k < 0 && errno == EINTR) continue;
+      return false;
+    }
+    return true;
+  }
+  bool write_exact(const void* src, size_t n) {
+    const uint8_t* p = (const uint8_t*)src;
+    size_t sent = 0;
+    while (sent < n) {
+      ssize_t k = send(fd, p + sent, n - sent, MSG_NOSIGNAL);
+      if (k > 0) { sent += (size_t)k; continue; }
+      if (k < 0 && errno == EINTR) continue;
+      return false;
+    }
+    return true;
+  }
+  bool connect_to(int port) {
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv;
+    tv.tv_sec = 5; tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons((uint16_t)port);
+    if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close_conn(); return false; }
+    return true;
+  }
+  bool handshake() {
+    char ver[12];
+    if (!read_exact(ver, 12)) return false;
+    if (memcmp(ver, "RFB ", 4) != 0) return false;
+    const char ours[] = "RFB 003.008\n";
+    if (!write_exact(ours, 12)) return false;
+    uint8_t nsec = 0;
+    if (!read_exact(&nsec, 1) || nsec == 0) return false;
+    std::vector<uint8_t> sec(nsec);
+    if (!read_exact(sec.data(), sec.size())) return false;
+    bool has_none = false;
+    for (uint8_t t : sec) if (t == 1) has_none = true;
+    if (!has_none) return false;
+    uint8_t chosen = 1;  // security type None
+    if (!write_exact(&chosen, 1)) return false;
+    uint8_t res[4];
+    if (!read_exact(res, 4)) return false;
+    if (be32(res) != 0) return false;
+    uint8_t shared = 1;  // ClientInit: shared=1
+    if (!write_exact(&shared, 1)) return false;
+    uint8_t si[24];  // ServerInit: width, height, pixel format, name length
+    if (!read_exact(si, sizeof(si))) return false;
+    width = be16(si);
+    height = be16(si + 2);
+    uint32_t name_len = be32(si + 20);
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return false;
+    uint8_t namebuf[4096];
+    while (name_len > 0) {
+      uint32_t chunk = std::min<uint32_t>(name_len, (uint32_t)sizeof(namebuf));
+      if (!read_exact(namebuf, chunk)) return false;
+      name_len -= chunk;
+    }
+    // SetPixelFormat: 32 bpp, depth 24, little-endian, true colour,
+    // red shift 16 / green shift 8 / blue shift 0 -> BGRX bytes.
+    uint8_t spf[20];
+    memset(spf, 0, sizeof(spf));
+    spf[0] = 0; spf[4] = 32; spf[5] = 24; spf[6] = 0; spf[7] = 1;
+    put16(spf + 8, 255); put16(spf + 10, 255); put16(spf + 12, 255);
+    put16(spf + 14, 16); put16(spf + 16, 8); put16(spf + 18, 0);
+    if (!write_exact(spf, sizeof(spf))) return false;
+    // SetEncodings: Raw only (encoding 0).
+    uint8_t se[8];
+    se[0] = 2; se[1] = 0; put16(se + 2, 1); put32(se + 4, 0);
+    if (!write_exact(se, sizeof(se))) return false;
+    fb.assign((size_t)width * (size_t)height * 4, 0);
+    return true;
+  }
+  bool send_update_request(bool incremental) {
+    uint8_t req[10];
+    req[0] = 3; req[1] = incremental ? 1 : 0;
+    put16(req + 2, 0); put16(req + 4, 0);
+    put16(req + 6, (uint16_t)width); put16(req + 8, (uint16_t)height);
+    return write_exact(req, sizeof(req));
+  }
+  static bool skip_bytes(int sfd, uint32_t n) {
+    uint8_t buf[4096];
+    while (n > 0) {
+      uint32_t chunk = std::min<uint32_t>(n, (uint32_t)sizeof(buf));
+      size_t got = 0;
+      while (got < chunk) {
+        ssize_t k = recv(sfd, buf + got, chunk - got, 0);
+        if (k > 0) got += (size_t)k;
+        else if (k < 0 && errno == EINTR) continue;
+        else return false;
+      }
+      n -= chunk;
+    }
+    return true;
+  }
+  // Send one FramebufferUpdateRequest and read server messages until one
+  // update arrives or wait_ms passes. Returns 1 and sets *got_frame when
+  // pixels changed, 0 on timeout/no new frame, -1 on a protocol/socket error.
+  int update(bool incremental, int wait_ms, bool* got_frame) {
+    *got_frame = false;
+    if (!send_update_request(incremental)) return -1;
+    int64_t deadline = now_ms() + wait_ms;
+    while (true) {
+      int64_t remain = deadline - now_ms();
+      if (remain < 0) remain = 0;
+      struct pollfd pf{fd, POLLIN, 0};
+      int pr = poll(&pf, 1, (int)remain);
+      if (pr == 0) return 0;
+      if (pr < 0) { if (errno == EINTR) continue; return -1; }
+      uint8_t type = 0;
+      if (!read_exact(&type, 1)) return -1;
+      if (type == 0) {  // FramebufferUpdate
+        uint8_t hdr[3];
+        if (!read_exact(hdr, 3)) return -1;
+        uint16_t nrects = be16(hdr + 1);
+        bool changed = false;
+        for (uint16_t i = 0; i < nrects; ++i) {
+          uint8_t rh[12];
+          if (!read_exact(rh, 12)) return -1;
+          int x = be16(rh), y = be16(rh + 2);
+          int w = be16(rh + 4), h = be16(rh + 6);
+          int32_t enc = (int32_t)be32(rh + 8);
+          if (enc == 0) {  // Raw
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height) return -1;
+            std::vector<uint8_t> line((size_t)w * 4);
+            for (int row = 0; row < h; ++row) {
+              if (!read_exact(line.data(), line.size())) return -1;
+              memcpy(&fb[((size_t)(y + row) * (size_t)width + (size_t)x) * 4],
+                     line.data(), line.size());
+            }
+            changed = true;
+          } else if (enc == 1) {  // CopyRect: skip payload safely
+            uint8_t cr[4];
+            if (!read_exact(cr, 4)) return -1;
+          } else if (enc == -224) {  // LastRect pseudo-encoding
+            break;
+          } else if (enc == -223) {  // DesktopSize pseudo-encoding: no payload
+          } else {
+            return -1;  // unsupported encoding: let the caller fall back
+          }
+        }
+        if (changed) *got_frame = true;
+        return 1;
+      } else if (type == 1) {  // SetColourMapEntries
+        uint8_t cm[5];
+        if (!read_exact(cm, 5)) return -1;
+        if (!skip_bytes(fd, (uint32_t)be16(cm + 3) * 6)) return -1;
+      } else if (type == 2) {  // Bell
+      } else if (type == 3) {  // ServerCutText
+        uint8_t ct[7];
+        if (!read_exact(ct, 7)) return -1;
+        if (!skip_bytes(fd, be32(ct + 3))) return -1;
+      } else {
+        return -1;
+      }
+    }
+  }
+  void to_rgba(std::vector<unsigned char>& out) const {
+    size_t n = (size_t)width * (size_t)height;
+    out.resize(n * 4);
+    for (size_t i = 0; i < n; ++i) {
+      const uint8_t* p = &fb[i * 4];
+      out[i * 4 + 0] = p[2];  // R
+      out[i * 4 + 1] = p[1];  // G
+      out[i * 4 + 2] = p[0];  // B
+      out[i * 4 + 3] = 255;
+    }
+  }
+};
+
 // Read the guest framebuffer straight from QEMU over its QMP socket. This skips
 // the slow in-guest `screencap` round trip on software hosts.
 static bool capture_screendump(Instance* I) {
@@ -1624,6 +1867,66 @@ static bool capture_screendump(Instance* I) {
   return true;
 }
 
+static bool vnc_frame_loop(Instance* I, int fps) {
+  int port = I->vnc_port;
+  if (port <= 0) {
+    std::string recorded = trim(read_file(I->run_dir() + "/vnc.port"));
+    port = atoi(recorded.c_str());
+  }
+  if (port <= 0) {
+    logmsg("[" + I->id + "] display source vnc unavailable: no VNC port recorded");
+    return false;
+  }
+  int64_t t_start = now_ms();
+  RfbClient c;
+  if (!c.connect_to(port)) {
+    logmsg("[" + I->id + "] display source vnc unavailable: cannot connect to 127.0.0.1:" +
+           std::to_string(port));
+    return false;
+  }
+  if (!c.handshake()) {
+    logmsg("[" + I->id + "] display source vnc unavailable: handshake failed");
+    return false;
+  }
+  const int fps_v = std::max(1, fps);
+  const int64_t interval_ms = 1000 / fps_v;
+  bool first = true, logged = false;
+  int64_t last_slow_log = 0;
+  while (I->running && I->display_on) {
+    int64_t t0 = now_ms();
+    bool got = false;
+    int r = c.update(!first, (int)interval_ms, &got);
+    if (r < 0) {
+      logmsg("[" + I->id + "] vnc display error; falling back to qemu screendump");
+      return false;
+    }
+    if (!got) {
+      int64_t wait_ms = interval_ms - (now_ms() - t0);
+      if (wait_ms > 0) usleep((useconds_t)(wait_ms * 1000));
+      continue;
+    }
+    int64_t now = now_ms();
+    int64_t took = now - t0;
+    std::vector<unsigned char> rgba;
+    c.to_rgba(rgba);
+    store_frame(I, rgba.data(), c.width, c.height, took);
+    if (!logged) {
+      logged = true;
+      logmsg("[" + I->id + "] display source: vnc (" + std::to_string(fps_v) +
+             "fps, first frame " + std::to_string(now - t_start) + " ms)");
+    } else if (took > 150 && now - last_slow_log > 30000) {
+      last_slow_log = now;
+      logmsg("[" + I->id + "] slow vnc frame: " + std::to_string(took) + " ms");
+    }
+    first = false;
+    int64_t wait_ms = interval_ms - (now_ms() - t0);
+    for (int64_t slept = 0; wait_ms > 0 && I->running && I->display_on && slept < wait_ms; slept += 50) {
+      usleep((useconds_t)(std::min<int64_t>(50, wait_ms - slept) * 1000));
+    }
+  }
+  return true;
+}
+
 static bool capture_screencap(Instance* I) {
   bool ok = false;
   int64_t t0 = now_ms();
@@ -1639,8 +1942,6 @@ static bool capture_screencap(Instance* I) {
 }
 
 static void screencap_loop(Instance* I) {
-  bool use_dump = true;
-  bool dump_logged = false;
   // A QMP screendump runs inside the QEMU main loop and holds the guest (and
   // the BQL) while it copies the whole framebuffer. On a software host (TCG)
   // the vCPUs need that lock to run, so dumping too often starves the guest:
@@ -1660,6 +1961,36 @@ static void screencap_loop(Instance* I) {
     }
     if (v >= 1 && v <= 60) dump_fps = v;
   }
+  // Frame source selection: vnc | screendump | adb. Explicit SL_FRAME_SOURCE
+  // wins; otherwise keep the old screendump default, except on a software host
+  // (no KVM) with frames enabled where VNC is preferred.
+  std::string source = "screendump";
+  bool explicit_source = false;
+  if (const char* e = getenv("SL_FRAME_SOURCE")) {
+    std::string s = lower(trim(e));
+    if (!s.empty()) {
+      if (s == "vnc" || s == "screendump" || s == "adb") {
+        source = s;
+        explicit_source = true;
+      } else {
+        logmsg("[" + I->id + "] unknown SL_FRAME_SOURCE '" + s + "'; using default");
+      }
+    }
+  }
+  if (!explicit_source && I->accel_used == "tcg" && dump_fps > 0) source = "vnc";
+  if (source == "vnc") {
+    if (vnc_frame_loop(I, dump_fps)) return;
+    logmsg("[" + I->id + "] vnc display not available; using qemu screendump");
+    source = "screendump";
+  }
+  if (source == "adb") {
+    while (I->running && I->display_on) {
+      if (!capture_screencap(I)) usleep(700 * 1000);
+    }
+    return;
+  }
+  bool use_dump = true;
+  bool dump_logged = false;
   const int64_t dump_interval_ms = 1000 / dump_fps;
   int64_t last_took = 0;
   int64_t last_slow_log = 0;
