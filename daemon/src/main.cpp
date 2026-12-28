@@ -60,6 +60,10 @@ static int64_t boot_timeout_ms() {
   return kDefaultBootTimeoutMs;
 }
 
+// A boot window shorter than this is a diagnosis or test run (the boot timeout
+// test uses 5 s), so it never spends its time on a second guest attempt.
+static const int64_t kBootRetryMinTimeoutMs = 600000;
+
 static std::string boot_timeout_error(int64_t timeout_ms, bool adb_connected = false) {
   std::string duration;
   if (timeout_ms % 60000 == 0) {
@@ -415,6 +419,7 @@ struct Instance {
   std::string renderer_used;
   bool software_fallback = false, renderer_fallback_attempted = false;
   bool accel_fallback_attempted = false;
+  bool boot_retry_attempted = false;
   pid_t qemu_pid = 0;
   int64_t start_ms = 0, boot_ms = 0, boot_deadline_ms = 0;
   bool boot_completed = false;
@@ -624,7 +629,54 @@ static void boot_flow(Instance* I) {
   auto remaining_boot_ms = [&]() {
     return std::max<int64_t>(0, I->boot_deadline_ms - now_ms());
   };
+  // A guest boot under TCG sometimes stops for no clear reason: runs 88 and 90
+  // stopped in the kernel and at the initrd prompt, while runs 89 and 93 booted
+  // with the same code and the same guest size. One clean retry turns that flake
+  // into a slow boot instead of a failed one.
+  auto retry_boot = [&](const char* reason) {
+    if (I->boot_retry_attempted || !I->running) return false;
+    const int64_t timeout_ms = boot_timeout_ms();
+    if (timeout_ms < kBootRetryMinTimeoutMs) return false;
+    I->boot_retry_attempted = true;
+    logmsg("[" + I->id + "] " + reason + "; restarting the guest once (boot retry)");
+    pid_t pid = I->qemu_pid;
+    if (pid <= 0) {
+      std::string pid_file = read_file(rd + "/vm.pid");
+      pid = (pid_t)atoi(pid_file.c_str());
+    }
+    if (proc_alive(pid)) {
+      kill(pid, SIGKILL);
+      for (int i = 0; i < 20 && proc_alive(pid); ++i) usleep(50000);
+    }
+    if (I->disp_thr.joinable()) I->disp_thr.join();
+    if (I->tick_thr.joinable()) I->tick_thr.join();
+    if (!I->adb.serial.empty()) I->adb.disconnect(I->adb.serial);
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->qemu_pid = 0;
+      I->state = "starting";
+      I->last_error.clear();
+      I->boot_completed = false;
+      I->boot_ms = 0;
+    }
+    {
+      std::lock_guard<std::mutex> lk(I->frame_mu);
+      I->rgba.clear();
+      I->fw = I->fh = 0;
+      I->fseq = 0;
+    }
+    const int64_t fresh = now_ms();
+    I->boot_deadline_ms = timeout_ms > std::numeric_limits<int64_t>::max() - fresh
+                              ? std::numeric_limits<int64_t>::max()
+                              : fresh + timeout_ms;
+    I->running = true;
+    boot_flow(I);
+    return true;
+  };
   auto timeout_failure = [&](bool adb_connected = false) {
+    if (retry_boot(adb_connected ? "Android did not finish booting in time"
+                                 : "adb never came up in time"))
+      return;
     setstate("error", boot_timeout_error(boot_timeout_ms(), adb_connected));
     pid_t pid = 0;
     if (qemu_started) {
@@ -2192,6 +2244,7 @@ static bool start_instance(Instance* I) {
   I->software_fallback = false;
   I->renderer_fallback_attempted = false;
   I->accel_fallback_attempted = false;
+  I->boot_retry_attempted = false;
   I->last_error.clear();
   I->start_ms = wall_ms();
   const int64_t boot_started = now_ms();
