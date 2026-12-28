@@ -276,6 +276,18 @@ SLNET_RC
       HOUDINI_RAMDISKS=()
       HOUDINI_RAMDISK_ARGS=()
       HOUDINI_SERVICE_ARGS=()
+      HOUDINI_FILES_ARGS=()
+      case "${STACKLINUX_HOUDINI_FILES:-all}" in
+        ""|all) ;;
+        fake-libs|no-fake-libs)
+          HOUDINI_FILES_ARGS+=(--only "$STACKLINUX_HOUDINI_FILES")
+          echo "Houdini file filter: $STACKLINUX_HOUDINI_FILES"
+          ;;
+        *)
+          echo "Unsupported STACKLINUX_HOUDINI_FILES value: $STACKLINUX_HOUDINI_FILES" >&2
+          exit 2
+          ;;
+      esac
       case "${STACKLINUX_HOUDINI_SERVICE:-1}" in
         0|no|false|off|skip)
           HOUDINI_SERVICE_ARGS+=(--no-service)
@@ -302,9 +314,10 @@ SLNET_RC
       esac
       if bash scripts/install-houdini.sh --image data/iso-build/system.img \
            --abi "$HOUDINI_ABI_SETTING" ${HOUDINI_SERVICE_ARGS[@]+${HOUDINI_SERVICE_ARGS[@]}} \
+           ${HOUDINI_FILES_ARGS[@]+${HOUDINI_FILES_ARGS[@]}} \
            ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} \
            ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}}; then
-        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_SERVICE_ARGS[@]+${HOUDINI_SERVICE_ARGS[@]}} ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
+        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_SERVICE_ARGS[@]+${HOUDINI_SERVICE_ARGS[@]}} ${HOUDINI_FILES_ARGS[@]+${HOUDINI_FILES_ARGS[@]}} ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
         printf '%s\n' "$HOUDINI_ABI_SETTING" > data/houdini-installed
       else
         echo "ERROR: Houdini install failed; ARM apps will not run in this image."
