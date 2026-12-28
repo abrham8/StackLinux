@@ -272,13 +272,23 @@ SLNET_RC
       echo "Installing Intel Houdini (ARM translation) into the system image: $HOUDINI_ABI_SETTING"
       # The ramdisks carry a default.prop that overrides build.prop, and the
       # stock Android 9 one names its own bridge (libnb.so). Patch them too,
-      # or Houdini never loads.
+      # or Houdini never loads. STACKLINUX_HOUDINI_RAMDISK=0 skips that patch.
       HOUDINI_RAMDISKS=()
-      [ -s data/iso-build/ramdisk.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/iso-build/ramdisk.img)
-      [ -s data/system/initrd.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/system/initrd.img)
+      HOUDINI_RAMDISK_ARGS=()
+      case "${STACKLINUX_HOUDINI_RAMDISK:-1}" in
+        0|no|false|off|skip)
+          HOUDINI_RAMDISK_ARGS+=(--no-ramdisk)
+          echo "Skipping the ramdisk default.prop patch (STACKLINUX_HOUDINI_RAMDISK=$STACKLINUX_HOUDINI_RAMDISK)"
+          ;;
+        *)
+          [ -s data/iso-build/ramdisk.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/iso-build/ramdisk.img)
+          [ -s data/system/initrd.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/system/initrd.img)
+          ;;
+      esac
       if bash scripts/install-houdini.sh --image data/iso-build/system.img \
-           --abi "$HOUDINI_ABI_SETTING" ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}}; then
-        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
+           --abi "$HOUDINI_ABI_SETTING" ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} \
+           ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}}; then
+        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
         printf '%s\n' "$HOUDINI_ABI_SETTING" > data/houdini-installed
       else
         echo "ERROR: Houdini install failed; ARM apps will not run in this image."
