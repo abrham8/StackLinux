@@ -36,6 +36,15 @@ on:
       houdini_ramdisk:
         description: Patch the ramdisk default.prop (empty/1 = yes, 0 = skip)
         default: ""
+      houdini_service:
+        description: Houdini boot parts (empty/1 = all, 0 = binaries and libs only)
+        default: ""
+      houdini_script:
+        description: With houdini_service=0, keep enable_nativebridge (1 = yes)
+        default: ""
+      houdini_rc:
+        description: With houdini_service=0, keep stacklinux-houdini.rc (1 = yes)
+        default: ""
       console_wait_minutes:
         description: Minutes to wait for a guest serial console prompt (0 = 30)
         default: "15"
@@ -87,6 +96,9 @@ jobs:
           STACKLINUX_WITH_HOUDINI: ${{ inputs.install_houdini }}
           STACKLINUX_HOUDINI_ABI: ${{ inputs.houdini_abi }}
           STACKLINUX_HOUDINI_RAMDISK: ${{ inputs.houdini_ramdisk }}
+          STACKLINUX_HOUDINI_SERVICE: ${{ inputs.houdini_service }}
+          STACKLINUX_HOUDINI_SCRIPT: ${{ inputs.houdini_script }}
+          STACKLINUX_HOUDINI_RC: ${{ inputs.houdini_rc }}
         run: bash scripts/install.sh
 
       - name: Check the ARM translation is in the image
