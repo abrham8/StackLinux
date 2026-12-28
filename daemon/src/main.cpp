@@ -1912,6 +1912,10 @@ static bool vnc_frame_loop(Instance* I, int fps) {
     int64_t took = now - t0;
     std::vector<unsigned char> rgba;
     c.to_rgba(rgba);
+    // Separate the wait for QEMU's VNC refresh from our own pixel conversion, so
+    // the log says which one costs the time. store_frame keeps `took` (time to
+    // get the frame) as before, so the instance fps stats do not change.
+    int64_t convert_ms = now_ms() - now;
     store_frame(I, rgba.data(), c.width, c.height, took);
     if (!logged) {
       logged = true;
@@ -1919,7 +1923,9 @@ static bool vnc_frame_loop(Instance* I, int fps) {
              "fps, first frame " + std::to_string(now - t_start) + " ms)");
     } else if (took > 150 && now - last_slow_log > 30000) {
       last_slow_log = now;
-      logmsg("[" + I->id + "] slow vnc frame: " + std::to_string(took) + " ms");
+      logmsg("[" + I->id + "] slow vnc frame: " + std::to_string(took + convert_ms) +
+             " ms (wait " + std::to_string(took) + " ms, convert " +
+             std::to_string(convert_ms) + " ms)");
     }
     first = false;
     int64_t wait_ms = interval_ms - (now_ms() - t0);
