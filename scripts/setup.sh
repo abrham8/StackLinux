@@ -275,20 +275,36 @@ SLNET_RC
       # or Houdini never loads. STACKLINUX_HOUDINI_RAMDISK=0 skips that patch.
       HOUDINI_RAMDISKS=()
       HOUDINI_RAMDISK_ARGS=()
-      case "${STACKLINUX_HOUDINI_RAMDISK:-1}" in
+      HOUDINI_SERVICE_ARGS=()
+      case "${STACKLINUX_HOUDINI_SERVICE:-1}" in
         0|no|false|off|skip)
-          HOUDINI_RAMDISK_ARGS+=(--no-ramdisk)
-          echo "Skipping the ramdisk default.prop patch (STACKLINUX_HOUDINI_RAMDISK=$STACKLINUX_HOUDINI_RAMDISK)"
+          HOUDINI_SERVICE_ARGS+=(--no-service)
+          echo "Skipping Houdini boot service and property changes (STACKLINUX_HOUDINI_SERVICE=$STACKLINUX_HOUDINI_SERVICE)"
+          case "${STACKLINUX_HOUDINI_SCRIPT:-0}" in
+            1|yes|true|on) HOUDINI_SERVICE_ARGS+=(--keep-script) ;;
+          esac
+          case "${STACKLINUX_HOUDINI_RC:-0}" in
+            1|yes|true|on) HOUDINI_SERVICE_ARGS+=(--keep-rc) ;;
+          esac
           ;;
         *)
-          [ -s data/iso-build/ramdisk.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/iso-build/ramdisk.img)
-          [ -s data/system/initrd.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/system/initrd.img)
+          case "${STACKLINUX_HOUDINI_RAMDISK:-1}" in
+            0|no|false|off|skip)
+              HOUDINI_RAMDISK_ARGS+=(--no-ramdisk)
+              echo "Skipping the ramdisk default.prop patch (STACKLINUX_HOUDINI_RAMDISK=$STACKLINUX_HOUDINI_RAMDISK)"
+              ;;
+            *)
+              [ -s data/iso-build/ramdisk.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/iso-build/ramdisk.img)
+              [ -s data/system/initrd.img ] && HOUDINI_RAMDISKS+=(--ramdisk data/system/initrd.img)
+              ;;
+          esac
           ;;
       esac
       if bash scripts/install-houdini.sh --image data/iso-build/system.img \
-           --abi "$HOUDINI_ABI_SETTING" ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} \
+           --abi "$HOUDINI_ABI_SETTING" ${HOUDINI_SERVICE_ARGS[@]+${HOUDINI_SERVICE_ARGS[@]}} \
+           ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} \
            ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}}; then
-        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
+        echo "Houdini is in the image: $(bash scripts/install-houdini.sh --image data/iso-build/system.img ${HOUDINI_SERVICE_ARGS[@]+${HOUDINI_SERVICE_ARGS[@]}} ${HOUDINI_RAMDISK_ARGS[@]+${HOUDINI_RAMDISK_ARGS[@]}} ${HOUDINI_RAMDISKS[@]+${HOUDINI_RAMDISKS[@]}} --verify | tail -1)"
         printf '%s\n' "$HOUDINI_ABI_SETTING" > data/houdini-installed
       else
         echo "ERROR: Houdini install failed; ARM apps will not run in this image."
