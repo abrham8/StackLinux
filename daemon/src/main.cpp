@@ -1686,7 +1686,10 @@ struct RfbClient {
     memset(spf, 0, sizeof(spf));
     spf[0] = 0; spf[4] = 32; spf[5] = 24; spf[6] = 0; spf[7] = 1;
     put16(spf + 8, 255); put16(spf + 10, 255); put16(spf + 12, 255);
-    put16(spf + 14, 16); put16(spf + 16, 8); put16(spf + 18, 0);
+    // The three shifts are single bytes, not 16-bit fields.
+    spf[14] = 16;  // red shift
+    spf[15] = 8;   // green shift
+    spf[16] = 0;   // blue shift
     if (!write_exact(spf, sizeof(spf))) return false;
     // SetEncodings: Raw only (encoding 0).
     uint8_t se[8];
