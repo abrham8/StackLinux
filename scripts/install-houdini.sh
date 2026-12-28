@@ -27,6 +27,7 @@ ABI=both
 RAMDISKS=()
 RAMDISK_PATCH=1
 SERVICE_PARTS=1
+FILES_FILTER=all
 KEEP_SCRIPT=0
 KEEP_RC=0
 DRY_RUN=0
@@ -56,6 +57,12 @@ esac
 case "${STACKLINUX_HOUDINI_RC:-0}" in
   1|yes|true|on) KEEP_RC=1 ;;
 esac
+case "${STACKLINUX_HOUDINI_FILES:-all}" in
+  ""|all) FILES_FILTER=all ;;
+  fake-libs) FILES_FILTER=fake-libs ;;
+  no-fake-libs) FILES_FILTER=no-fake-libs ;;
+  *) echo "Unsupported STACKLINUX_HOUDINI_FILES value: $STACKLINUX_HOUDINI_FILES (use all, fake-libs or no-fake-libs)" >&2; exit 2 ;;
+esac
 
 usage() {
   cat <<'EOF'
@@ -81,6 +88,9 @@ Options:
                     ramdisk property patches
   --keep-script     with --no-service, keep /system/bin/enable_nativebridge
   --keep-rc         with --no-service, keep the stacklinux-houdini.rc service
+  --only GROUP      file filter: all (default), fake-libs (only
+                    fake-libs/libart.so and fake-libs64/libart.so) or
+                    no-fake-libs (all files except those two)
   --no-grow         do not grow the image when it has too little free space
   --verify          only check what is in the image, change nothing
   --dry-run         print the plan, change nothing
@@ -99,6 +109,7 @@ Environment:
   STACKLINUX_HOUDINI_SERVICE  0 installs only binaries and libs
   STACKLINUX_HOUDINI_SCRIPT   1 keeps enable_nativebridge with SERVICE=0
   STACKLINUX_HOUDINI_RC       1 keeps the boot rc service with SERVICE=0
+  STACKLINUX_HOUDINI_FILES    all (default), fake-libs or no-fake-libs
 EOF
 }
 
@@ -112,6 +123,7 @@ while [ "$#" -gt 0 ]; do
     --no-service) SERVICE_PARTS=0; shift ;;
     --keep-script) KEEP_SCRIPT=1; shift ;;
     --keep-rc) KEEP_RC=1; shift ;;
+    --only) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; FILES_FILTER="$2"; shift 2 ;;
     --no-grow) GROW=0; shift ;;
     --verify) VERIFY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -125,6 +137,12 @@ case "$ABI" in
   arm64|arm32|both) ;;
   *) echo "Unsupported --abi value: $ABI (use arm64, arm32 or both)" >&2; exit 2 ;;
 esac
+case "$FILES_FILTER" in
+  all|fake-libs|no-fake-libs) ;;
+  *) echo "Unsupported --only value: $FILES_FILTER (use all, fake-libs or no-fake-libs)" >&2; exit 2 ;;
+esac
+# The fake-libs pair is only two files, so never add boot service parts to it.
+if [ "$FILES_FILTER" = "fake-libs" ]; then SERVICE_PARTS=0; fi
 
 say() { printf '[houdini] %s\n' "$*"; }
 die() { printf '[houdini] FAIL: %s\n' "$*" >&2; exit 1; }
@@ -256,6 +274,19 @@ stage_payload() {
       ;;
   esac
 
+  case "$FILES_FILTER" in
+    fake-libs)
+      find "$stage" -type f ! -path "$stage/fake-libs/libart.so" ! -path "$stage/fake-libs64/libart.so" -delete
+      find "$stage" -depth -mindepth 1 -type d -empty -delete
+      [ -f "$stage/fake-libs/libart.so" ] && [ -f "$stage/fake-libs64/libart.so" ] ||
+        die "the payload has no fake-libs/libart.so and fake-libs64/libart.so pair"
+      ;;
+    no-fake-libs)
+      rm -f "$stage/fake-libs/libart.so" "$stage/fake-libs64/libart.so"
+      find "$stage" -depth -mindepth 1 -type d -empty -delete
+      ;;
+  esac
+
   # No /proc/cpuinfo mount: Houdini wants to see x86 host information there, and
   # it tries to put its own x86 cpuinfo in place itself. The old StackLinux
   # script mounted an ARM cpuinfo instead, which is the opposite of what it
@@ -357,9 +388,27 @@ EOF
 # ---------------------------------------------------------------- verify
 verify_image() {
   local prefix; prefix="$(image_prefix)"
+  local bad=0
+  if [ "$FILES_FILTER" = "fake-libs" ]; then
+    say "file filter: fake-libs"
+    local f
+    for f in fake-libs/libart.so fake-libs64/libart.so; do
+      if image_has "$prefix/$f" && [ "$(image_file_size "$prefix/$f")" != "0" ]; then
+        printf '  OK   %s\n' "/$f"
+      else
+        printf '  MISS %s\n' "/$f"
+        bad=1
+      fi
+    done
+    if [ "$bad" = 0 ]; then
+      say "PASS: the Houdini fake-libs files are in the image"
+    else
+      say "FAIL: the image is not complete. Run the installer without --verify."
+    fi
+    return "$bad"
+  fi
   local bp; bp="$(mktemp)"
   debugfs -R "dump $prefix/build.prop $bp" "$IMAGE" >/dev/null 2>&1
-  local bad=0
   if [ "$SERVICE_PARTS" = 1 ]; then
     say "build.prop at $prefix/build.prop"
     while IFS= read -r prop; do
@@ -461,6 +510,7 @@ fi
 
 say "image: $IMAGE"
 say "ABI: $ABI"
+say "file filter: $FILES_FILTER"
 if [ "$DRY_RUN" = 1 ]; then
   say "plan: download Houdini $FOLDER (pin ${PIN:0:12}), stage the $ABI files,"
   say "      write them into the image with debugfs,"
@@ -482,6 +532,11 @@ fi
 
 fetch_payload
 STAGE="$(stage_payload)"
+if [ "$FILES_FILTER" = "fake-libs" ]; then
+  say "file filter: installing only fake-libs/libart.so and fake-libs64/libart.so"
+elif [ "$FILES_FILTER" = "no-fake-libs" ]; then
+  say "file filter: installing all files except the fake-libs pair"
+fi
 if [ "$SERVICE_PARTS" = 0 ]; then
   if [ "$KEEP_SCRIPT" = 1 ]; then
     say "boot parts disabled: keeping /system/bin/enable_nativebridge only"
