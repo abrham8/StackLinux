@@ -54,6 +54,9 @@ on:
       termux_bootstrap_url:
         description: Bootstrap zip to push into com.termux (empty = let the app download it)
         default: ""
+      dump_fps:
+        description: Frame reads per second for the software display (5 = default, 0 = take no frames at all)
+        default: "5"
 
 jobs:
   boot:
@@ -118,6 +121,7 @@ jobs:
           CPUS: ${{ inputs.cpus }}
           MEM_MB: ${{ inputs.mem_mb }}
           SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
+          SL_DUMP_FPS: ${{ inputs.dump_fps }}
         run: |
           set -u
           export SL_HOME="$PWD/data"
@@ -238,51 +242,54 @@ jobs:
       - name: Houdini check (optional)
         if: inputs.install_houdini != ''
         timeout-minutes: 15
+        # A guest that drops its adb link must not skip the app step: this check
+        # is a diagnosis, so its failure is kept in the logs and the run goes on.
+        continue-on-error: true
         run: |
           set -u
           export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
           PORT="$(python3 -c 'import json; print(json.load(open("logs/instance-input.json"))["instance"]["adb_port"])' 2>/dev/null || echo 15557)"
           SERIAL="127.0.0.1:$PORT"
-          adb connect "$SERIAL" >/dev/null 2>&1 || true
-          adb -s "$SERIAL" wait-for-device || true
+          timeout 25 adb connect "$SERIAL" >/dev/null 2>&1 || true
+          timeout 25 adb -s "$SERIAL" wait-for-device || true
           {
             echo "# Houdini check"
             for p in ro.dalvik.vm.native.bridge ro.product.cpu.abilist ro.product.cpu.abilist64 \
                      ro.dalvik.vm.isa.arm ro.dalvik.vm.isa.arm64; do
-              printf '%s=%s\n' "$p" "$(adb -s "$SERIAL" shell getprop $p | tr -d '\r')"
+              printf '%s=%s\n' "$p" "$(timeout 25 adb -s "$SERIAL" shell getprop $p | tr -d '\r')"
             done
             echo "--- files"
-            adb -s "$SERIAL" shell ls -l /system/lib64/libhoudini.so /system/lib/libhoudini.so \
+            timeout 25 adb -s "$SERIAL" shell ls -l /system/lib64/libhoudini.so /system/lib/libhoudini.so \
               /system/bin/houdini64 /system/bin/houdini /system/lib64/arm64/libc.so 2>&1 || true
             echo "--- guest runtimes"
-            adb -s "$SERIAL" shell 'ls /system/lib/arm | wc -l; ls /system/lib64/arm64 | wc -l; \
+            timeout 25 adb -s "$SERIAL" shell 'ls /system/lib/arm | wc -l; ls /system/lib64/arm64 | wc -l; \
               ls /system/lib/arm/cpuinfo /system/lib64/arm64/cpuinfo 2>&1' || true
             echo "--- fake libs (Houdini shadow libart)"
-            adb -s "$SERIAL" shell 'ls -l /system/fake-libs/libart.so /system/fake-libs64/libart.so 2>&1' || true
+            timeout 25 adb -s "$SERIAL" shell 'ls -l /system/fake-libs/libart.so /system/fake-libs64/libart.so 2>&1' || true
             echo "--- cpuinfo seen by processes"
-            adb -s "$SERIAL" shell 'head -3 /proc/cpuinfo; grep -c . /proc/cpuinfo' || true
+            timeout 25 adb -s "$SERIAL" shell 'head -3 /proc/cpuinfo; grep -c . /proc/cpuinfo' || true
             echo "--- cpu vendor (Houdini checks for GenuineIntel)"
-            adb -s "$SERIAL" shell 'grep -m2 -E "vendor_id|^model name" /proc/cpuinfo' 2>&1 || true
+            timeout 25 adb -s "$SERIAL" shell 'grep -m2 -E "vendor_id|^model name" /proc/cpuinfo' 2>&1 || true
             echo "--- qemu cpu model"
             ps -C qemu-system-x86_64 -o args= 2>/dev/null | tr ' ' '\n' | grep -A1 -x -- '-cpu' || true
             echo "--- boot service"
-            adb -s "$SERIAL" shell 'ls -l /system/etc/init/stacklinux-houdini.rc /system/bin/enable_nativebridge 2>&1' || true
+            timeout 25 adb -s "$SERIAL" shell 'ls -l /system/etc/init/stacklinux-houdini.rc /system/bin/enable_nativebridge 2>&1' || true
             echo "--- binfmt"
-            adb -s "$SERIAL" shell ls /proc/sys/fs/binfmt_misc 2>&1 || true
+            timeout 25 adb -s "$SERIAL" shell ls /proc/sys/fs/binfmt_misc 2>&1 || true
             echo "--- bridge state"
-            adb -s "$SERIAL" shell getprop ro.enable.native.bridge.exec 2>&1 || true
-            adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge 2>&1 || true
-            Z="$(adb -s "$SERIAL" shell pidof zygote64 2>/dev/null | tr -d '\r')"
+            timeout 25 adb -s "$SERIAL" shell getprop ro.enable.native.bridge.exec 2>&1 || true
+            timeout 25 adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge 2>&1 || true
+            Z="$(timeout 25 adb -s "$SERIAL" shell pidof zygote64 2>/dev/null | tr -d '\r')"
             echo "zygote64 pid: ${Z:-?}"
             if [ -n "$Z" ]; then
-              adb -s "$SERIAL" shell cat /proc/$Z/cmdline 2>/dev/null | tr '\0' ' ' || true
+              timeout 25 adb -s "$SERIAL" shell cat /proc/$Z/cmdline 2>/dev/null | tr '\0' ' ' || true
               echo
-              adb -s "$SERIAL" shell cat /proc/$Z/maps 2>/dev/null | grep -c houdini || true
+              timeout 25 adb -s "$SERIAL" shell cat /proc/$Z/maps 2>/dev/null | grep -c houdini || true
             fi
             echo "--- native bridge log"
-            adb -s "$SERIAL" shell logcat -d -b main,system 2>/dev/null | grep -iE 'nativebridge|houdini' | tail -20 || true
+            timeout 25 adb -s "$SERIAL" shell logcat -d -b main,system 2>/dev/null | grep -iE 'nativebridge|houdini' | tail -20 || true
             echo "--- abi list from pm"
-            adb -s "$SERIAL" shell pm list features 2>/dev/null | head -3 || true
+            timeout 25 adb -s "$SERIAL" shell pm list features 2>/dev/null | head -3 || true
           } | tee logs/houdini.txt
 
       # Optional: install a real app and launch it. This proves that an ARM app

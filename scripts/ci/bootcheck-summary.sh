@@ -27,9 +27,9 @@ if [ -n "${OUT:-}" ] && [ -f "$OUT" ]; then
   disp="$(grep -m1 'display source:' "$OUT" | sed 's/.*display source: *//')"
   echo "display source:  ${disp:-none}"
   first="$(grep -m1 -oE 'first dump [0-9]+ ms' "$OUT" | grep -oE '[0-9]+' | head -1)"
-  echo "first dump:      ${first:+$first ms}${first:-none logged}"
+  if [ -n "$first" ]; then echo "first dump:      $first ms"; else echo "first dump:      none logged"; fi
   slow="$(grep -oE 'slow screendump: [0-9]+ ms' "$OUT" | grep -oE '[0-9]+' | sort -n | tail -1)"
-  echo "slowest dump:    ${slow:+$slow ms}${slow:-none logged}"
+  if [ -n "$slow" ]; then echo "slowest dump:    $slow ms"; else echo "slowest dump:    none logged"; fi
   lost="$(grep -c 'adb transport lost' "$OUT" || true)"
   echo "adb lost:        $lost"
 else
@@ -37,7 +37,7 @@ else
   lost=0
 fi
 
-echo "houdini:         $(head -c 200 "$LOGS/houdini.txt" 2>/dev/null | tr '\n' ' ' | cut -c1-100)"
+echo "houdini:         $(head -c 200 "$LOGS/houdini.txt" 2>/dev/null | tr '\n' ' ' | cut -c1-100)" 2>/dev/null
 
 pkg="$(tr -d '\r\n' < "$LOGS/app-package.txt" 2>/dev/null | head -c 80)"
 echo "app package:     ${pkg:-unknown}"
