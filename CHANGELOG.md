@@ -18,6 +18,17 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: a VNC frame source for the software display path, so frame capture no
+  longer holds the QEMU main loop. QEMU now starts with a loopback VNC server
+  per instance (`-display none -vnc 127.0.0.1:<display>`; the TCP port is
+  recorded in `vnc.port` in the instance run dir). The daemon has a minimal RFB
+  client (protocol 3.8, security type None, shared=1, 32 bpp BGRX pixels, Raw
+  encoding) that requests incremental updates at the `SL_DUMP_FPS` rate and
+  keeps a persistent frame buffer in the same RGBA format the display stream and
+  screenshots already use. Select the source with `SL_FRAME_SOURCE=vnc`,
+  `screendump` or `adb`; on a software host (no KVM) with frames enabled, the
+  default is now `vnc`. If VNC fails, the daemon falls back to QMP screendump
+  and then adb screencap. The boot check has a new `frame_source` input.
 - Fixed: the boot check finds a Termux bootstrap when the pinned URL is gone.
   Termux deletes its older bootstrap release tags, and run 65 hit a 404 on the
   pinned one, so no prefix was pushed and the ARM proof never ran. If the
