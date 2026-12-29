@@ -234,6 +234,24 @@ static bool proc_alive(pid_t pid) {
   return state != 'Z' && state != 'X' && state != 'x';
 }
 
+// CPU time the process has used, in clock ticks. Two reads of the same value
+// mean the process is alive but has done no work (a wedged guest).
+static int64_t proc_cpu_ticks(pid_t pid) {
+  if (pid <= 0) return -1;
+  std::string st = read_file("/proc/" + std::to_string((int)pid) + "/stat");
+  if (st.empty()) return -1;
+  auto rp = st.rfind(')');
+  if (rp == std::string::npos) return -1;
+  std::string rest = st.substr(rp + 2);
+  auto f = split(rest, ' ');
+  // From field 3 (state): utime is field 14 and stime is field 15, so
+  // they sit at index 11 and 12 of the fields after "state".
+  if (f.size() < 13) return -1;
+  int64_t ut = atoll(f[11].c_str());
+  int64_t stt = atoll(f[12].c_str());
+  return ut + stt;
+}
+
 static std::string proc_exe_basename(pid_t pid) {
   char path[4096];
   ssize_t length = readlink(("/proc/" + std::to_string((int)pid) + "/exe").c_str(),
@@ -716,7 +734,8 @@ static void waydroid_flow(Instance* I) {
 
 static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run,
                         const std::function<void(size_t)>& progress = nullptr, std::string* tail = nullptr,
-                        const std::string& log_path = "") {
+                        const std::string& log_path = "",
+                        const std::function<bool()>& wedged = nullptr) {
   std::string acc;
   FILE* logf = log_path.empty() ? nullptr : fopen(log_path.c_str(), "ab");
   int64_t end = now_ms() + timeout_ms;
@@ -724,6 +743,14 @@ static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_m
   char buf[65536];
   while (run && now_ms() < end) {
     if (acc.find(pat) != std::string::npos) break;
+    // A guest that has stopped printing and stopped using CPU will not recover,
+    // so leave the wait early and let the caller retry the boot.
+    if (wedged && wedged()) {
+      if (logf) fclose(logf);
+      logf = nullptr;
+      if (tail) *tail = acc.size() > 2000 ? acc.substr(acc.size() - 2000) : acc;
+      return false;
+    }
     struct pollfd pf{sc.fd, POLLIN, 0};
     int pr = poll(&pf, 1, 300);
     if (now_ms() >= next_note) {
@@ -1130,12 +1157,39 @@ static void boot_flow(Instance* I) {
     }
     logmsg("[" + I->id + "] waiting for the guest console prompt (up to " +
            std::to_string(shell_wait_ms / 60000) + " min)");
+    // The guest sometimes stops for no clear reason. Two forms are known: QEMU
+    // alive but idle (no CPU, no output), and QEMU busy (about half a vCPU) with
+    // the console silent after a few early kernel lines (runs 124 and 128). CPU
+    // use is no sign of life, so silence on the console is what counts: no new
+    // bytes in serial.log for 3 minutes marks the boot wedged. Then retry once.
+    int64_t wedge_bytes = file_size(serial_log);
+    int64_t wedge_since = now_ms();
+    bool wedge_seen = false;
+    auto wedge_check = [&]() {
+      if (!proc_alive(I->qemu_pid)) return false;
+      int64_t b = file_size(serial_log);
+      if (b != wedge_bytes) {
+        wedge_bytes = b;
+        wedge_since = now_ms();
+        return false;
+      }
+      if (now_ms() - wedge_since >= 180000) {
+        wedge_seen = true;
+        return true;
+      }
+      return false;
+    };
     shell_ok = serial_wait(sc, "console:/ #", (int)shell_wait_ms, I->running,
                            [&](size_t seen) {
                              logmsg("[" + I->id + "] serial: " + std::to_string(seen) +
                                     " bytes, no console prompt yet");
                            },
-                           &serial_tail, serial_log);
+                           &serial_tail, serial_log, wedge_check);
+    if (!shell_ok && wedge_seen) {
+      logmsg("[" + I->id + "] guest wedged at boot: no console output for 3 min");
+      log_serial_tail("boot wedge");
+      if (retry_boot("guest wedged at boot (no console output for 3 min)")) return;
+    }
     // Some images drop to a user shell prompt instead of a root one.
     if (!shell_ok && serial_tail.find("console:/ $") != std::string::npos) {
       logmsg("[" + I->id + "] guest console is a user shell (console:/ $); continuing");
@@ -1263,9 +1317,25 @@ static void boot_flow(Instance* I) {
   // guest has been silent.
   int64_t last_serial_bytes = file_size(serial_log);
   int64_t serial_idle_since = now_ms();
+  // Same wedge check as the console wait, now with a 4 minute window: QEMU is
+  // alive but the guest prints nothing.
+  int64_t adb_wedge_bytes = file_size(serial_log);
+  int64_t adb_wedge_since = now_ms();
   while (I->running && now_ms() < adb_end) {
     if (!qemu_alive()) { fail("qemu process exited during boot"); return; }
     if (remaining_boot_ms() == 0) { log_serial_tail("adb wait ended"); timeout_failure(); return; }
+    {
+      int64_t b = file_size(serial_log);
+      if (b != adb_wedge_bytes) {
+        adb_wedge_bytes = b;
+        adb_wedge_since = now_ms();
+      } else if (now_ms() - adb_wedge_since >= 240000) {
+        logmsg("[" + I->id + "] guest wedged during adb wait: no console output for 4 min");
+        log_serial_tail("adb wait wedge");
+        if (retry_boot("guest wedged during adb wait (no console output for 4 min)")) return;
+        adb_wedge_since = now_ms();
+      }
+    }
     I->adb.connect(I->serial_name(),
                    (int)std::min<int64_t>(20000, remaining_boot_ms()));
     std::string st = I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms()));
