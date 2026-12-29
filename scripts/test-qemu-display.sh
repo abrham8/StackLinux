@@ -15,4 +15,9 @@ trap 'rm -rf "$out"' EXIT
 
 "$cxx" -std=c++17 -O1 -o "$out/renderer_test" daemon/test/renderer_test.cpp
 "$out/renderer_test"
+
+# The guest size read decides where touch injection lands and whether a resized
+# guest is recognised, so check its parser too.
+"$cxx" -std=c++17 -O1 -o "$out/wm_size_test" daemon/test/wm_size_test.cpp
+"$out/wm_size_test"
 echo "QEMU display tests passed"
