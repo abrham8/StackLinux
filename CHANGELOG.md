@@ -3,19 +3,6 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
-## v0.1.11-beta
-
-- Fixed: the boot check skipped Houdini without a word when the dispatch sent
-  `install_houdini=both` and `setup.sh` only accepted `1`. Any non-empty value
-  other than `0`/`no`/`false`/`off`/`skip` now turns it on, a failed install is a
-  hard error, and the boot check fails right after setup when libhoudini is
-  missing from the image.
-- Proven: an ARM64 app now installs and runs. Boot check run 38 on an Android 9
-  image with Houdini installed Termux (`arm64-v8a`) and kept it alive: the
-  package installed, `primaryCpuAbi=arm64-v8a`, the process stayed up, and
-  Houdini loaded (`libhoudini.so`, `libtcb.so`). The guest reports
-  `abilist64=x86_64,arm64-v8a`.
-
 ## v0.1.12-beta
 
 - Added: a VNC frame source for the software display path, so frame capture no
@@ -191,6 +178,19 @@ Every release here is a beta. Download the newest beta tarball from the
   its Android console (`androidboot.console=ttyS0`), which Bliss OS needs.
 - Fixed: the Boot check workflow now passes its `boot_minutes` value to the
   daemon, so the daemon and the job wait for the same time.
+
+## v0.1.11-beta
+
+- Fixed: the boot check skipped Houdini without a word when the dispatch sent
+  `install_houdini=both` and `setup.sh` only accepted `1`. Any non-empty value
+  other than `0`/`no`/`false`/`off`/`skip` now turns it on, a failed install is a
+  hard error, and the boot check fails right after setup when libhoudini is
+  missing from the image.
+- Proven: an ARM64 app now installs and runs. Boot check run 38 on an Android 9
+  image with Houdini installed Termux (`arm64-v8a`) and kept it alive: the
+  package installed, `primaryCpuAbi=arm64-v8a`, the process stayed up, and
+  Houdini loaded (`libhoudini.so`, `libtcb.so`). The guest reports
+  `abilist64=x86_64,arm64-v8a`.
 
 ## v0.1.10-beta
 
