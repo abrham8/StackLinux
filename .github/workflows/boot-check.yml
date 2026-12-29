@@ -145,6 +145,25 @@ jobs:
           fi
           test -S /tmp/.X11-unix/X99 || { echo "no X display on :99"; tail -20 logs/xvfb-system.log 2>/dev/null; exit 1; }
 
+      - name: Make KVM usable when the runner has it
+        run: |
+          # GitHub-hosted Ubuntu runners have /dev/kvm, owned by root:kvm with
+          # mode 660, and the runner user is not in the kvm group. The daemon
+          # only uses KVM when it can open /dev/kvm, so without this it falls
+          # back to slow software CPU emulation (TCG), and the boot sits on the
+          # edge of the boot time limit (run 115 timed out after 30 min).
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm || true
+            ls -l /dev/kvm
+            if [ -w /dev/kvm ]; then
+              echo "KVM usable: hardware acceleration is on"
+            else
+              echo "KVM present but not writable: software emulation (TCG)"
+            fi
+          else
+            echo "no /dev/kvm: software emulation (TCG)"
+          fi
+
       - name: Boot the Android instance
         env:
           DISPLAY: ":99"
