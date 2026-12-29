@@ -579,7 +579,7 @@ static bool console_restart_adbd(Instance* I, const std::function<void(const std
 // log, so serial.log ends at the prompt. Ask the guest itself, through the root
 // console shell, which init services are running and what logcat says, and keep
 // the answer in boot-probe.log next to serial.log.
-static void console_boot_probe(Instance* I) {
+static void console_boot_probe(Instance* I, const std::string& when) {
   std::lock_guard<std::mutex> lk(I->serial_mu);
   if (!I->serial_ready.load() || I->serial.fd < 0) return;
   static std::atomic<int> seq{0};
@@ -587,39 +587,68 @@ static void console_boot_probe(Instance* I) {
                            std::to_string(++seq);
   const std::string begin = base + "BEGIN";
   const std::string end = base + "END";
+  // The command echo comes back on the console too, so every value is read
+  // from the answer after BEGIN, never from the whole output.
   const std::string cmd =
       "echo " + begin + "; "
       "for s in zygote surfaceflinger bootanim adbd netd vold installd; do "
       "echo SVC_$s=$(getprop init.svc.$s); done; "
       "echo BOOTCOMPLETED=$(getprop sys.boot_completed); "
       "echo UPTIME=$(cut -d' ' -f1 /proc/uptime); "
-      "echo LOGSTART; logcat -d -t 60 2>&1 | tail -60; echo LOGEND; "
-      "echo PSSTART; ps -A 2>/dev/null | head -30; echo PSEND; "
+      "echo PSSTART; ps -A 2>/dev/null | grep -E 'zygote|system_server|surfaceflinger|bootanim|adbd'; "
+      "echo PSEND; "
+      "echo CRASHSTART; logcat -b crash -d 2>&1 | tail -40; echo CRASHEND; "
+      "echo LOGSTART; logcat -d -t 80 2>&1 | tail -80; echo LOGEND; "
       "echo " + end;
-  logmsg("[" + I->id + "] boot probe: asking the guest console what its init has started");
+  logmsg("[" + I->id + "] boot probe (" + when + "): asking the guest console what its init has started");
   I->serial.drain(150);
   I->serial.send_line(cmd);
   std::string out;
   const bool got_end = I->serial.wait_for(end, 60000, &out);
   append_file(I->run_dir() + "/serial.log", out);
-  append_file(I->run_dir() + "/boot-probe.log", out + "\n");
+  append_file(I->run_dir() + "/boot-probe.log", "\n==== probe " + when + " ====\n" + out + "\n");
+  std::string section = out;
+  const size_t bp = out.find(begin);
+  if (bp != std::string::npos) section = out.substr(bp + begin.size());
   auto value = [&](const std::string& key) {
-    const size_t p = out.find(key);
+    const size_t p = section.find(key);
     if (p == std::string::npos) return std::string();
     const size_t s = p + key.size();
-    const size_t e = out.find_first_of("\r\n", s);
-    return trim(out.substr(s, e == std::string::npos ? std::string::npos : e - s));
+    const size_t e = section.find_first_of("\r\n", s);
+    return trim(section.substr(s, e == std::string::npos ? std::string::npos : e - s));
   };
   std::string svc;
   for (const char* s : {"zygote", "surfaceflinger", "bootanim", "adbd"}) {
     const std::string v = value(std::string("SVC_") + s + "=");
     svc += std::string(s) + "=" + (v.empty() ? "<none>" : v) + " ";
   }
-  if (!got_end) logmsg("[" + I->id + "] boot probe: the guest console did not answer in time");
-  logmsg("[" + I->id + "] boot probe: " + trim(svc) +
+  if (!got_end) logmsg("[" + I->id + "] boot probe (" + when + "): the guest console did not answer in time");
+  logmsg("[" + I->id + "] boot probe (" + when + "): " + trim(svc) +
          "boot_completed=" + (value("BOOTCOMPLETED=").empty() ? "<none>" : value("BOOTCOMPLETED=")) +
          " uptime=" + (value("UPTIME=").empty() ? "<none>" : value("UPTIME=")) +
          " (full answer in boot-probe.log)");
+}
+
+// One answer right after the console prompt shows the guest at about 2 s of
+// uptime, when zygote has only just started and bootanim has not started yet,
+// so it cannot say where a boot really stops (run 143). Sample again while the
+// boot runs: the uptime and the boot_completed value of each answer show
+// whether the guest still moves, and the crash buffer names a dying service.
+static void console_boot_probe_series(Instance* I) {
+  console_boot_probe(I, "at the console prompt");
+  std::thread([I]() {
+    int64_t at = 0;
+    for (int step : {20, 40, 60, 120, 180}) {
+      for (int waited = 0; waited < step; waited += 5) {
+        if (!I->running || I->stopping) return;
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+      }
+      if (!I->running || I->stopping) return;
+      at += step;
+      console_boot_probe(I, "t+" + std::to_string(at) + "s");
+      if (I->boot_completed) return;
+    }
+  }).detach();
 }
 
 // Shared daemon-side adb recovery. The health timer and the app-install path
@@ -1240,7 +1269,7 @@ static void boot_flow(Instance* I) {
   I->serial_ready = shell_ok;
   // Read the guest's own view of the boot before waiting on adb: a guest that
   // stops half way leaves no other trace, because its init logs to logd only.
-  if (shell_ok && I->running) console_boot_probe(I);
+  if (shell_ok && I->running) console_boot_probe_series(I);
   if (!I->running) return;
   auto qemu_alive = [&]() { return proc_alive(I->qemu_pid); };
   // Mark the boot failed and stop the VM so a failed attempt leaves nothing running.
