@@ -61,7 +61,8 @@ case "${STACKLINUX_HOUDINI_FILES:-all}" in
   ""|all) FILES_FILTER=all ;;
   fake-libs) FILES_FILTER=fake-libs ;;
   no-fake-libs) FILES_FILTER=no-fake-libs ;;
-  *) echo "Unsupported STACKLINUX_HOUDINI_FILES value: $STACKLINUX_HOUDINI_FILES (use all, fake-libs or no-fake-libs)" >&2; exit 2 ;;
+  "fake-libs+arm64"|"fake-libs,arm64") FILES_FILTER=fake-libs+arm64 ;;
+  *) echo "Unsupported STACKLINUX_HOUDINI_FILES value: $STACKLINUX_HOUDINI_FILES (use all, fake-libs, no-fake-libs or fake-libs+arm64)" >&2; exit 2 ;;
 esac
 
 usage() {
@@ -89,8 +90,9 @@ Options:
   --keep-script     with --no-service, keep /system/bin/enable_nativebridge
   --keep-rc         with --no-service, keep the stacklinux-houdini.rc service
   --only GROUP      file filter: all (default), fake-libs (only
-                    fake-libs/libart.so and fake-libs64/libart.so) or
-                    no-fake-libs (all files except those two)
+                    fake-libs/libart.so and fake-libs64/libart.so),
+                    no-fake-libs (all files except those two) or
+                    fake-libs+arm64 (the fake-libs pair plus the arm64 half)
   --no-grow         do not grow the image when it has too little free space
   --verify          only check what is in the image, change nothing
   --dry-run         print the plan, change nothing
@@ -109,7 +111,8 @@ Environment:
   STACKLINUX_HOUDINI_SERVICE  0 installs only binaries and libs
   STACKLINUX_HOUDINI_SCRIPT   1 keeps enable_nativebridge with SERVICE=0
   STACKLINUX_HOUDINI_RC       1 keeps the boot rc service with SERVICE=0
-  STACKLINUX_HOUDINI_FILES    all (default), fake-libs or no-fake-libs
+  STACKLINUX_HOUDINI_FILES    all (default), fake-libs, no-fake-libs or
+                              fake-libs+arm64
 EOF
 }
 
@@ -138,11 +141,20 @@ case "$ABI" in
   *) echo "Unsupported --abi value: $ABI (use arm64, arm32 or both)" >&2; exit 2 ;;
 esac
 case "$FILES_FILTER" in
-  all|fake-libs|no-fake-libs) ;;
-  *) echo "Unsupported --only value: $FILES_FILTER (use all, fake-libs or no-fake-libs)" >&2; exit 2 ;;
+  all|fake-libs|no-fake-libs|fake-libs+arm64) ;;
+  *) echo "Unsupported --only value: $FILES_FILTER (use all, fake-libs, no-fake-libs or fake-libs+arm64)" >&2; exit 2 ;;
 esac
 # The fake-libs pair is only two files, so never add boot service parts to it.
 if [ "$FILES_FILTER" = "fake-libs" ]; then SERVICE_PARTS=0; fi
+# The arm64 half only exists in the arm64 and both payload layouts.
+case "$FILES_FILTER" in
+  fake-libs+arm64)
+    case "$ABI" in
+      arm64|both) ;;
+      *) echo "--only fake-libs+arm64 needs --abi arm64 or both (got $ABI)" >&2; exit 2 ;;
+    esac
+    ;;
+esac
 
 say() { printf '[houdini] %s\n' "$*"; }
 die() { printf '[houdini] FAIL: %s\n' "$*" >&2; exit 1; }
@@ -284,6 +296,21 @@ stage_payload() {
     no-fake-libs)
       rm -f "$stage/fake-libs/libart.so" "$stage/fake-libs64/libart.so"
       find "$stage" -depth -mindepth 1 -type d -empty -delete
+      ;;
+    fake-libs+arm64)
+      # Keep the stock fake-libs stubs and the arm64 half: bin/houdini64,
+      # lib64/libhoudini.so and lib64/arm64/. Drop every arm32 file.
+      find "$stage" -type f \
+        ! -path "$stage/fake-libs/libart.so" \
+        ! -path "$stage/fake-libs64/libart.so" \
+        ! -path "$stage/lib64/libhoudini.so" \
+        ! -path "$stage/lib64/arm64/*" \
+        ! -path "$stage/bin/houdini64" -delete
+      find "$stage" -depth -mindepth 1 -type d -empty -delete
+      [ -f "$stage/fake-libs/libart.so" ] && [ -f "$stage/fake-libs64/libart.so" ] ||
+        die "the payload has no fake-libs/libart.so and fake-libs64/libart.so pair"
+      [ -f "$stage/bin/houdini64" ] || die "the payload has no bin/houdini64"
+      [ -f "$stage/lib64/libhoudini.so" ] || die "the payload has no lib64/libhoudini.so"
       ;;
   esac
 
