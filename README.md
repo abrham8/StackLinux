@@ -9,16 +9,17 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.12**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.12-beta>
+The current beta is **StackLinux beta 0.1.13**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.13-beta>
 
-This beta comes as an AppImage and as one tarball.
+This beta comes as an AppImage and as one tarball. It is the first beta that
+runs arm64 apps, such as Roblox, through Houdini.
 
-**AppImage.** Download `StackLinux-v0.1.12-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.13-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `9f0370d1d4011c02b7d36969737a0648a700bf31e95ae4caa4d3c1f6e623687a`
+SHA-256: `431c4fb6b1e588f76c73e06dd55211f4e236a11a7efb0ecc161fd8750d43eec5`
 
 **Tarball.** Download `stacklinux-beta-20261229.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
@@ -26,13 +27,13 @@ setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `6315979079806ff70e94a29aee697ff1f7c04964ac4b7070705c3583abb29178`
+SHA-256: `75a6148e196c22a3a3d883b4f88520648b3d42522971105fbf96d69cf0d8c561`
 
 Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.12-beta  # one tag
+bash scripts/check-release.sh v0.1.13-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
