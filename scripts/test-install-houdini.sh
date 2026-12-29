@@ -33,7 +33,8 @@ fail() { printf 'FAIL %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
 if [ "$DRY" = 1 ]; then
   echo "plan: make a small ext4 image with a stock Android 9 build.prop, then"
-  echo "      run: --help, a bad --abi, a missing image, --dry-run, --verify."
+  echo "      run: --help, a bad --abi, a missing image, --dry-run, --verify,"
+echo "      and the fake-libs+arm64 filter guard."
   echo "dry run: nothing was changed"
   exit 0
 fi
@@ -111,7 +112,26 @@ else
   fail "--verify names the missing translator"
 fi
 
-# 6. a small image refuses to grow when asked not to
+# 6. the fake-libs+arm64 filter needs the arm64 half
+out="$(STACKLINUX_HOUDINI_FILES=fake-libs+arm64 bash "$SCRIPT" --image "$IMAGE" --abi arm32 2>&1 || true)"
+case "$out" in
+  *"needs --abi arm64 or both"*) pass "fake-libs+arm64 refuses arm32-only layout" ;;
+  *) fail "fake-libs+arm64 refuses arm32-only layout" ;;
+esac
+
+# 6b. the fake-libs+arm32 filter needs the arm32 half
+out="$(STACKLINUX_HOUDINI_FILES=fake-libs+arm32 bash "$SCRIPT" --image "$IMAGE" --abi arm64 2>&1 || true)"
+case "$out" in
+  *"needs --abi arm32 or both"*) pass "fake-libs+arm32 refuses arm64-only layout" ;;
+  *) fail "fake-libs+arm32 refuses arm64-only layout" ;;
+esac
+out="$(STACKLINUX_HOUDINI_FILES=fake-libs+arm32 bash "$SCRIPT" --image "$IMAGE" --dry-run 2>&1 || true)"
+case "$out" in
+  *"file filter: fake-libs+arm32"*) pass "fake-libs+arm32 dry run is accepted" ;;
+  *) fail "fake-libs+arm32 dry run is accepted" ;;
+esac
+
+# 7. a small image refuses to grow when asked not to
 if bash "$SCRIPT" --image "$IMAGE" --no-grow --work "$TMP/work" 2>&1 | grep -q "run again without --no-grow"; then
   pass "--no-grow stops when the image is too small"
 else
