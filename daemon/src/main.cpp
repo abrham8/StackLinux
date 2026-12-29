@@ -410,9 +410,14 @@ struct Instance {
 
   // runtime
   std::mutex mu;
-  std::thread boot_thr, disp_thr, tick_thr;
+  std::thread boot_thr, disp_thr, tick_thr, adb_thr;
   std::atomic<bool> running{false};
+  std::atomic<bool> stopping{false};
   std::atomic<bool> display_on{false};
+  std::atomic<bool> adb_link_seen{false};
+  int adb_recoveries = 0;
+  int64_t adb_last_recovery_ms = 0;
+  bool adb_last_recovery_ok = false;
   std::string state = "stopped";  // stopped|starting|booting|online|error
   std::string last_error;
   std::string boot_error;
@@ -470,6 +475,8 @@ struct Instance {
            {"display_restarts", display_restarts}, {"adb_port", adb_port},
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
            {"boot_error", boot_error},
+           {"adb_recoveries", adb_recoveries}, {"adb_last_recovery_ms", adb_last_recovery_ms},
+           {"adb_last_recovery_ok", adb_last_recovery_ok},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
            {"frame_seq", fseq}, {"input_events", (uint64_t)input_events},
@@ -495,6 +502,89 @@ struct Instance {
     km.set_keymap(k);
   }
 };
+
+// Shared daemon-side adb recovery. The health timer and the app-install path
+// both call this, so they use one sequence, one lock, and one status counter.
+static bool adb_recover_instance(Instance* I, const std::string& reason) {
+  const std::string lock = I->run_dir() + "/adb.lock";
+  mkdirs(I->run_dir());
+  auto log = [&](const std::string& s) {
+    logmsg("[" + I->id + "] " + s);
+    append_file(I->run_dir() + "/adb-recover.log", s + "\n");
+  };
+  if (!reason.empty()) log("adb-recover: trigger: " + reason);
+  bool own_forward = false;
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    own_forward = I->boot_completed;
+  }
+  std::function<bool()> repair;
+  if (own_forward) {
+    repair = [&]() {
+      auto fw = sl::run({adb_bin(), "-s", I->serial_name(), "forward",
+                         "tcp:" + std::to_string(I->scrcpy_port), "localabstract:scrcpy"}, 20000);
+      return fw.exit_code == 0 && !fw.timed_out;
+    };
+  }
+  AdbRecovery::Report rep = AdbRecovery::recover(I->adb, I->serial_name(), lock, log, repair);
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    ++I->adb_recoveries;
+    I->adb_last_recovery_ms = wall_ms();
+    I->adb_last_recovery_ok = rep.ok;
+  }
+  if (rep.ok) I->adb_link_seen = true;
+  return rep.ok;
+}
+
+// Timer health loop: get-state then shell true every 10 s. Two failures in a
+// row start recovery. It runs through booting and after boot_completed, but
+// waits for the first successful adb connect so early boot does not look lost.
+static void adb_health_flow(Instance* I) {
+  int fails = 0;
+  auto health_log = [&](const std::string& s) {
+    logmsg("[" + I->id + "] " + s);
+    append_file(I->run_dir() + "/adb-recover.log", s + "\n");
+  };
+  while (!I->stopping) {
+    for (int i = 0; i < 20 && !I->stopping; ++i) usleep(500 * 1000);
+    if (I->stopping) break;
+    if (!I->running) { fails = 0; continue; }
+    pid_t qpid = 0;
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      qpid = I->qemu_pid;
+    }
+    if (qpid <= 0 || !proc_alive(qpid)) { fails = 0; continue; }
+    if (!I->adb_link_seen.load()) { fails = 0; continue; }
+    if (AdbRecovery::healthy(I->adb, 5000, 5000)) {
+      if (fails > 0) health_log("adb-recover: health check is healthy again");
+      fails = 0;
+      continue;
+    }
+    ++fails;
+    health_log("adb-recover: health check failed (" + std::to_string(fails) + "/2)");
+    if (fails < 2) continue;
+    fails = 0;
+    bool worked = adb_recover_instance(I, "timer health check failed twice");
+    if (worked) {
+      bool booted = false;
+      {
+        std::lock_guard<std::mutex> lk(I->mu);
+        booted = I->boot_completed;
+      }
+      if (booted) {
+        std::lock_guard<std::mutex> lk(I->input_mu);
+        if (I->input.ready()) {
+          I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
+                        I->run_dir() + "/scrcpy.log");
+          logmsg("[" + I->id + "] input channel: " + I->input.mode +
+                 (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
+        }
+      }
+    }
+  }
+}
 
 struct Recorder {
   Instance* inst;
@@ -1145,6 +1235,7 @@ static void boot_flow(Instance* I) {
     return;
   }
   logmsg("[" + I->id + "] adb connected: " + I->serial_name());
+  I->adb_link_seen = true;
   // Wait for boot completion.
   int64_t boot_end = std::min(now_ms() + 5400000, I->boot_deadline_ms);
   while (I->running && now_ms() < boot_end) {
@@ -1221,11 +1312,11 @@ static void boot_flow(Instance* I) {
   I->display_on = true;
   I->disp_thr = std::thread(display_flow, I);
   I->tick_thr = std::thread(tick_flow, I);
-  // Watchdog: detect a dead QEMU process, keep adb alive and reinitialise input.
-  int adb_lost = 0;
-  while (I->running) {
+  // Watchdog: detect a dead QEMU process. The adb health timer owns link
+  // recovery and input reinitialisation.
+  while (!I->stopping) {
     sleep(6);
-    if (!I->running) break;
+    if (I->stopping || !I->running) break;
     if (check_renderer_logs()) return;
     if (!proc_alive(I->qemu_pid)) {
       logmsg("[" + I->id + "] qemu process " + std::to_string((int64_t)I->qemu_pid) +
@@ -1242,31 +1333,6 @@ static void boot_flow(Instance* I) {
       I->p95_frame_ms = 0;
       if (!I->adb.serial.empty()) I->adb.disconnect(I->adb.serial);
       break;
-    }
-    if (I->adb.state() != "device") {
-      ++adb_lost;
-      // A wedged host adb server keeps answering for the transport and never
-      // brings the device back online. Start it again before reconnecting.
-      if (adb_lost == 3) {
-        logmsg("[" + I->id + "] adb server is stuck; restarting it");
-        I->adb.kill_server();
-        I->adb.start_server();
-      }
-      if (adb_lost > 3 && adb_lost % 20 == 0) {
-        logmsg("[" + I->id + "] adb still offline after " + std::to_string(adb_lost) + " tries; restarting the adb server again");
-        I->adb.kill_server();
-        I->adb.start_server();
-      }
-      logmsg("[" + I->id + "] adb transport lost, reconnecting");
-      I->adb.connect(I->serial_name());
-      sleep(1);
-      if (I->adb.state() == "device") {
-        adb_lost = 0;
-        std::lock_guard<std::mutex> lk(I->input_mu);
-        I->input.init(I->adb, g_home + "/system/scrcpy-server.jar", I->scrcpy_port, I->width, I->height,
-                      rd + "/scrcpy.log");
-        logmsg("[" + I->id + "] input channel: " + I->input.mode + (I->input.last_error.empty() ? "" : " (" + I->input.last_error + ")"));
-      }
     }
   }
 }
@@ -2193,6 +2259,7 @@ static void tick_flow(Instance* I) {
 
 static void stop_instance(Instance* I) {
   bool was = I->running.exchange(false);
+  I->stopping = true;
   I->display_on = false;
   if (I->backend == "waydroid" && I->boot_thr.joinable()) I->boot_thr.join();
   if (I->backend == "waydroid") {
@@ -2206,6 +2273,7 @@ static void stop_instance(Instance* I) {
   if (I->boot_thr.joinable()) I->boot_thr.join();
   if (I->disp_thr.joinable()) I->disp_thr.join();
   if (I->tick_thr.joinable()) I->tick_thr.join();
+  if (I->adb_thr.joinable()) I->adb_thr.join();
   frame_shm_clear(I);
   if (proc_alive(I->qemu_pid)) {
     sleep(1);
@@ -2226,9 +2294,11 @@ static void stop_instance(Instance* I) {
 static bool start_instance(Instance* I) {
   if (I->running) return true;
   // Reap threads from a previous run (offline/error state) before reusing them.
+  I->stopping = true;
   if (I->boot_thr.joinable()) I->boot_thr.join();
   if (I->disp_thr.joinable()) I->disp_thr.join();
   if (I->tick_thr.joinable()) I->tick_thr.join();
+  if (I->adb_thr.joinable()) I->adb_thr.join();
   if (I->backend != "waydroid" && !exists(g_home + "/system/sysdisk.img")) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "error";
@@ -2265,9 +2335,18 @@ static bool start_instance(Instance* I) {
     I->decode_mode = "none";
     I->display_error.clear();
     I->display_restarts = 0;
+    I->adb_recoveries = 0;
+    I->adb_last_recovery_ms = 0;
+    I->adb_last_recovery_ok = false;
+    I->adb_link_seen = false;
   }
-  if (I->backend == "waydroid") I->boot_thr = std::thread([I]() { waydroid_flow(I); });
-  else I->boot_thr = std::thread([I]() { boot_flow(I); });
+  I->stopping = false;
+  if (I->backend == "waydroid") {
+    I->boot_thr = std::thread([I]() { waydroid_flow(I); });
+  } else {
+    I->boot_thr = std::thread([I]() { boot_flow(I); });
+    I->adb_thr = std::thread([I]() { adb_health_flow(I); });
+  }
   return true;
 }
 
@@ -2446,7 +2525,7 @@ static json instance_list() {
   return arr;
 }
 
-static json do_install(Instance* I, const std::string& path, const std::string& obb_pkg) {
+static json do_install_once(Instance* I, const std::string& path, const std::string& obb_pkg) {
   json out{{"ok", false}, {"steps", json::array()}};
   if (!I->boot_completed) { out["error"] = "instance is not online"; return out; }
   if (!exists(path)) { out["error"] = "file not found: " + path; return out; }
@@ -2547,6 +2626,39 @@ static json do_install(Instance* I, const std::string& path, const std::string& 
     out["ok"] = ok;
   } else {
     out["error"] = "unsupported file type (use .apk, .xapk, .apks, .zip or .obb)";
+  }
+  return out;
+}
+
+static json do_install(Instance* I, const std::string& path, const std::string& obb_pkg) {
+  if (!I->boot_completed || !exists(path)) return do_install_once(I, path, obb_pkg);
+  Adb& adb = I->adb;
+  auto shell_gone = [&]() { return !AdbRecovery::healthy(adb, 5000, 5000); };
+  bool recovered = false;
+  if (shell_gone()) {
+    logmsg("[" + I->id + "] adb-recover: adb shell is gone before install; recovering once");
+    adb_recover_instance(I, "install preflight: adb shell is gone");
+    recovered = true;
+  }
+  json out = do_install_once(I, path, obb_pkg);
+  if (!out.value("ok", false) && !recovered) {
+    bool bad = shell_gone();
+    std::string low = lower(out.dump());
+    if (!bad && (low.find("offline") != std::string::npos ||
+                 low.find("no devices") != std::string::npos ||
+                 low.find("device not found") != std::string::npos ||
+                 low.find("closed") != std::string::npos ||
+                 low.find("timed out") != std::string::npos ||
+                 low.find("timeout") != std::string::npos))
+      bad = true;
+    if (bad) {
+      logmsg("[" + I->id + "] adb-recover: install failed because the adb shell is gone; recovering once");
+      bool worked = adb_recover_instance(I, "install failed: adb shell is gone");
+      if (worked) {
+        logmsg("[" + I->id + "] adb-recover: retrying install after recovery");
+        out = do_install_once(I, path, obb_pkg);
+      }
+    }
   }
   return out;
 }
@@ -3100,6 +3212,24 @@ int main(int argc, char** argv) {
     std::string name = req.params.at("name");
     unlink((g_home + "/keymaps/" + name + ".json").c_str());
     return from_json(json{{"ok", true}});
+  });
+
+  srv.route("POST", "/api/instances/:id/adb-recover", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return from_json(err_json("instance not found", 404));
+    bool ok = adb_recover_instance(I.get(), "api request");
+    int count = 0;
+    int64_t last_ms = 0;
+    bool last_ok = false;
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      count = I->adb_recoveries;
+      last_ms = I->adb_last_recovery_ms;
+      last_ok = I->adb_last_recovery_ok;
+    }
+    return from_json(json{{"ok", ok}, {"adb_recoveries", count},
+                          {"adb_last_recovery_ms", last_ms},
+                          {"adb_last_recovery_ok", last_ok}});
   });
 
   srv.route("POST", "/api/instances/:id/install", [&](const HttpReq& req) {
