@@ -23,29 +23,25 @@ adb connect "$SERIAL" >/dev/null 2>&1 || true
 adb -s "$SERIAL" wait-for-device || true
 
 # The host adb link can drop on a slow guest and stay "device offline"
-# until the host side reconnects. Try a plain reconnect first; only
-# restart the host adb server if that fails three times.
-adb_state() { adb -s "$SERIAL" get-state 2>/dev/null | tr -d '\r'; }
+# until the host side reconnects. The daemon owns the adb recovery sequence
+# (reconnect offline, kill-server, start-server, connect, forward) and logs
+# each step with the adb-recover: prefix. Use that same recovery here.
+adb_state() { timeout 15 adb -s "$SERIAL" get-state 2>/dev/null | tr -d '\r'; }
+adb_healthy() {
+  [ "$(timeout 8 adb -s "$SERIAL" get-state 2>/dev/null | tr -d '\r')" = "device" ] || return 1
+  timeout 8 adb -s "$SERIAL" shell true >/dev/null 2>&1
+}
 adb_recover() {
-  echo "adb link recovery: reconnect $SERIAL"
-  adb disconnect "$SERIAL" >/dev/null 2>&1 || true
-  sleep 2
-  for k in 1 2 3; do
-    adb connect "$SERIAL" >/dev/null 2>&1 || true
-    ST="$(adb_state)"
-    echo "  reconnect $k: state=${ST:-none}"
-    if [ "$ST" = "device" ]; then return 0; fi
-    sleep 5
-  done
-  echo "adb link recovery: restart host adb server"
-  adb kill-server >/dev/null 2>&1 || true
-  sleep 2
-  adb start-server >/dev/null 2>&1 || true
-  sleep 3
-  adb connect "$SERIAL" >/dev/null 2>&1 || true
-  ST="$(adb_state)"
-  echo "  after server restart: state=${ST:-none}"
-  [ "$ST" = "device" ]
+  mkdir -p logs
+  echo "adb-recover: call daemon recovery for beta"
+  local response=""
+  response="$(curl -fsS -m 120 -X POST http://127.0.0.1:19400/api/instances/beta/adb-recover 2>&1)" || response=""
+  echo "adb-recover: daemon response: ${response:-<none>}" | tee -a logs/adb-recover.txt
+  if echo "$response" | grep -q '"ok":true'; then
+    return 0
+  fi
+  echo "adb-recover: daemon recovery did not restore the link"
+  return 1
 }
 
 # The guest framework can restart on a slow machine. Wait until the
@@ -109,7 +105,15 @@ if unzip -l app/download >/dev/null 2>&1 && unzip -l app/download | grep -q '\.a
   (cd app/x && unzip -o -q ../download)
   APKS="$(find app/x -name '*.apk' | sort | tr '\n' ' ')"
   echo "apks: $APKS"
-  adb -s "$SERIAL" install-multiple -r -t $APKS 2>&1 | tee logs/app-install.txt || true
+  for attempt in 1 2; do
+    if ! adb_healthy; then
+      echo "adb-recover: adb shell is gone before install-multiple; recovering once"
+      adb_recover || true
+    fi
+    timeout 600 adb -s "$SERIAL" install-multiple -r -t $APKS 2>&1 | tee logs/app-install.txt || true
+    if grep -qi '^Success' logs/app-install.txt; then break; fi
+    if [ "$attempt" = 1 ] && ! over_budget; then adb_recover || true; fi
+  done
 else
   # adb only installs a file whose name ends in .apk
   cp app/download app/app.apk
@@ -119,11 +123,19 @@ else
       echo "time budget reached; no more install tries" | tee logs/app-install.txt
       break
     fi
-    adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee "logs/app-install-$i.txt" || true
+    RECOVERED=0
+    if ! adb_healthy; then
+      echo "adb-recover: adb shell is gone before install try $i; recovering once"
+      adb_recover || true
+      RECOVERED=1
+    fi
+    timeout 600 adb -s "$SERIAL" install -r -t app/app.apk 2>&1 | tee "logs/app-install-$i.txt" || true
     cp "logs/app-install-$i.txt" logs/app-install.txt
     if grep -qi '^Success' logs/app-install.txt; then break; fi
-    # "device offline" is a host-side link fault, not a guest fault.
-    if grep -qi 'offline' logs/app-install.txt && ! over_budget; then
+    # "device offline" is a host-side link fault, not a guest fault. A timed
+    # out or empty install gives the same signal, so recover on that too.
+    if [ "$RECOVERED" = 0 ] && ! over_budget && { grep -qi 'offline' logs/app-install.txt || [ ! -s logs/app-install.txt ] || ! adb_healthy; }; then
+      echo "adb-recover: install try $i lost the shell; recovering once"
       adb_recover || true
     fi
     SVC="$(adb -s "$SERIAL" shell service check package 2>/dev/null | tr -d '\r')"

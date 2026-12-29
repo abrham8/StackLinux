@@ -1,6 +1,10 @@
 // StackLinux daemon - ADB wrapper and unix-socket serial console client.
 #pragma once
 #include "util.hpp"
+#include <arpa/inet.h>
+#include <functional>
+#include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -128,6 +132,118 @@ struct SerialConsole {
       if (k <= 0) break;
       off += (size_t)k;
     }
+  }
+};
+
+// Daemon-side adb health check and recovery shared by the health timer and the
+// app-install path. The guest VM is never restarted here: only the host adb
+// server, transport, and the daemon-owned scrcpy forward.
+struct AdbRecovery {
+  using LogFn = std::function<void(const std::string&)>;
+  struct Report {
+    bool ok = false;
+    bool server_restarted = false;
+    bool forward_restarted = false;
+  };
+
+  static bool healthy(const Adb& adb, int state_timeout_ms = 5000, int shell_timeout_ms = 5000) {
+    auto st = adb.run({"get-state"}, state_timeout_ms);
+    if (st.timed_out || st.exit_code != 0 || trim(st.out) != "device") return false;
+    auto sh = adb.run({"shell", "true"}, shell_timeout_ms);
+    return !sh.timed_out && sh.exit_code == 0;
+  }
+
+  static bool tcp_probe(const std::string& host, int port, int timeout_ms = 1500) {
+    if (port <= 0) return false;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host.c_str(), &sa.sin_addr) != 1) {
+      ::close(fd);
+      return false;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int rc = ::connect(fd, (sockaddr*)&sa, sizeof(sa));
+    bool ok = rc == 0;
+    if (!ok && errno == EINPROGRESS) {
+      pollfd p{fd, POLLOUT, 0};
+      if (poll(&p, 1, timeout_ms) > 0) {
+        int err = 0;
+        socklen_t len = sizeof(err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) ok = true;
+      }
+    }
+    ::close(fd);
+    return ok;
+  }
+
+  static std::string describe(const ProcResult& r) {
+    std::string s = "exit=" + std::to_string(r.exit_code);
+    if (r.timed_out) s += " timed out";
+    std::string out = trim(r.out + (r.err.empty() ? "" : " " + r.err));
+    for (char& c : out) if (c == '\n' || c == '\r') c = ' ';
+    if (out.size() > 240) out = out.substr(0, 240);
+    if (!out.empty()) s += " out='" + out + "'";
+    return s;
+  }
+
+  // Steps run in this order and all of them run when recovery starts:
+  // 1. adb -s <serial> reconnect offline
+  // 2. adb kill-server, adb start-server, adb connect <serial> (under lock)
+  // 3. check the host adb port and restart the daemon-owned forward if present
+  static Report recover(const Adb& adb, const std::string& serial, const std::string& lock_path,
+                        const LogFn& log, const std::function<bool()>& repair_owned_forward = {},
+                        int cmd_timeout_ms = 15000) {
+    Report rep;
+    auto note = [&](const std::string& s) {
+      if (log) log("adb-recover: " + s);
+    };
+    note("starting recovery for " + serial);
+    // Step 1: ask adb to reconnect the offline transport.
+    note("step 1: adb -s " + serial + " reconnect offline");
+    auto r1 = adb.run({"reconnect", "offline"}, cmd_timeout_ms);
+    note("step 1 result: " + describe(r1));
+    // Step 2: restart the host adb server and re-add the serial.
+    note("step 2: restart host adb server (kill-server, start-server, connect " + serial + ")");
+    int fd = lock_path.empty() ? -1 : open(lock_path.c_str(), O_CREAT | O_RDWR, 0644);
+    if (fd >= 0) flock(fd, LOCK_EX);
+    auto kr = sl::run({adb_bin(), "kill-server"}, cmd_timeout_ms);
+    note("step 2 kill-server: " + describe(kr));
+    usleep(300 * 1000);
+    auto sr = sl::run({adb_bin(), "start-server"}, 30000);
+    note("step 2 start-server: " + describe(sr));
+    auto cr = sl::run({adb_bin(), "connect", serial}, 20000);
+    note("step 2 connect " + serial + ": " + describe(cr));
+    if (fd >= 0) { flock(fd, LOCK_UN); ::close(fd); }
+    rep.server_restarted = (!kr.timed_out && kr.exit_code == 0 && !sr.timed_out && sr.exit_code == 0);
+    // Step 3: reopen/probe the host endpoint and repair the forward the daemon owns.
+    int port = 0;
+    auto colon = serial.find_last_of(':');
+    if (colon != std::string::npos) port = atoi(serial.substr(colon + 1).c_str());
+    bool tcp_ok = tcp_probe("127.0.0.1", port, 1500);
+    note("step 3: host adb endpoint 127.0.0.1:" + std::to_string(port) + " " +
+         (tcp_ok ? "reachable" : "not reachable") +
+         " (QEMU hostfwd is not restarted; the guest VM stays running)");
+    if (repair_owned_forward) {
+      rep.forward_restarted = repair_owned_forward();
+      note("step 3 daemon port forward: " + std::string(rep.forward_restarted ? "restarted" : "failed"));
+    } else {
+      note("step 3: daemon owns no port forward to restart");
+    }
+    // Verify the restored link, with a short grace period for the new server.
+    for (int i = 1; i <= 3; ++i) {
+      if (healthy(adb, 5000, 5000)) {
+        rep.ok = true;
+        break;
+      }
+      note("verify " + std::to_string(i) + "/3: adb link is not healthy yet");
+      if (i < 3) usleep(1500 * 1000);
+    }
+    note(rep.ok ? "done: adb link is healthy" : "done: adb link is still unhealthy");
+    return rep;
   }
 };
 
