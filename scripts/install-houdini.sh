@@ -27,6 +27,7 @@ ABI=both
 RAMDISKS=()
 RAMDISK_PATCH=1
 SERVICE_PARTS=1
+PROPS=1
 FILES_FILTER=all
 KEEP_SCRIPT=0
 KEEP_RC=0
@@ -86,8 +87,9 @@ Options:
   --no-ramdisk      skip the ramdisk default.prop patch (same as
                     STACKLINUX_HOUDINI_RAMDISK=0)
   --no-service      install binaries and libs only: skip the boot rc,
-                    enable_nativebridge, binfmt entries, build.prop and
-                    ramdisk property patches
+                    enable_nativebridge, binfmt entries and ramdisk
+                    property patches (the build.prop ABI list is still set)
+  --no-props        skip the build.prop property patch too
   --keep-script     with --no-service, keep /system/bin/enable_nativebridge
   --keep-rc         with --no-service, keep the stacklinux-houdini.rc service
   --only GROUP      file filter: all (default), fake-libs (only
@@ -126,6 +128,7 @@ while [ "$#" -gt 0 ]; do
     --ramdisk) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; RAMDISKS+=("$2"); shift 2 ;;
     --no-ramdisk) RAMDISK_PATCH=0; shift ;;
     --no-service) SERVICE_PARTS=0; shift ;;
+    --no-props) PROPS=0; shift ;;
     --keep-script) KEEP_SCRIPT=1; shift ;;
     --keep-rc) KEEP_RC=1; shift ;;
     --only) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; FILES_FILTER="$2"; shift 2 ;;
@@ -146,8 +149,9 @@ case "$FILES_FILTER" in
   all|fake-libs|no-fake-libs|fake-libs+arm64|fake-libs+arm32) ;;
   *) echo "Unsupported --only value: $FILES_FILTER (use all, fake-libs, no-fake-libs, fake-libs+arm64 or fake-libs+arm32)" >&2; exit 2 ;;
 esac
-# The fake-libs pair is only two files, so never add boot service parts to it.
-if [ "$FILES_FILTER" = "fake-libs" ]; then SERVICE_PARTS=0; fi
+# The fake-libs pair is only two files, so never add boot service parts to it
+# and never claim an ARM ABI in build.prop for it.
+if [ "$FILES_FILTER" = "fake-libs" ]; then SERVICE_PARTS=0; PROPS=0; fi
 # The arm64 half only exists in the arm64 and both payload layouts, and the
 # arm32 half only in the arm32 and both layouts.
 case "$FILES_FILTER" in
@@ -565,10 +569,14 @@ say "file filter: $FILES_FILTER"
 if [ "$DRY_RUN" = 1 ]; then
   say "plan: download Houdini $FOLDER (pin ${PIN:0:12}), stage the $ABI files,"
   say "      write them into the image with debugfs,"
-  if [ "$SERVICE_PARTS" = 0 ]; then
-    say "      skip the boot rc, binfmt entries and property patches (--no-service),"
-  else
+  if [ "$PROPS" = 1 ]; then
     say "      patch build.prop,"
+  else
+    say "      skip the build.prop patch,"
+  fi
+  if [ "$SERVICE_PARTS" = 0 ]; then
+    say "      skip the boot rc and binfmt entries (--no-service),"
+  else
     if [ "$RAMDISK_PATCH" = 1 ]; then
       say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
     else
@@ -676,16 +684,20 @@ say "writing $COUNT files into the image (this takes a moment)"
 debugfs -w -f "$CMDS" "$IMAGE" >/dev/null 2>&1 || die "debugfs could not write the files"
 rm -f "$CMDS" "$SELCTX"
 
-if [ "$SERVICE_PARTS" = 1 ]; then
+# The ABI list in build.prop is what PackageManager reads when it decides
+# whether an APK fits the device. Houdini runs ARM code, but without
+# arm64-v8a in ro.product.cpu.abilist Android still refuses an arm64-only
+# APK with INSTALL_FAILED_NO_MATCHING_ABIS (run 118). That list is not a
+# boot service, so it is patched even with --no-service.
+if [ "$PROPS" = 1 ]; then
   patch_build_prop "$PREFIX"
-  write_binfmt_init "$PREFIX"
 else
-  say "skipped build.prop properties (--no-service)"
-  if [ "$KEEP_RC" = 1 ]; then
-    write_binfmt_init "$PREFIX"
-  else
-    say "skipped the binfmt boot service (--no-service)"
-  fi
+  say "skipped build.prop properties (--no-props)"
+fi
+if [ "$SERVICE_PARTS" = 1 ] || [ "$KEEP_RC" = 1 ]; then
+  write_binfmt_init "$PREFIX"
+elif [ "$SERVICE_PARTS" = 0 ]; then
+  say "skipped the binfmt boot service (--no-service)"
 fi
 
 # The ramdisk default.prop wins over build.prop, so the bridge has to be set
