@@ -20,4 +20,9 @@ trap 'rm -rf "$out"' EXIT
 # guest is recognised, so check its parser too.
 "$cxx" -std=c++17 -O1 -o "$out/wm_size_test" daemon/test/wm_size_test.cpp
 "$out/wm_size_test"
+
+# The guest CPU decides whether Houdini starts and whether a stalled boot can
+# recover on its retry, so check its choices too.
+"$cxx" -std=c++17 -O1 -o "$out/guest_cpu_test" daemon/test/guest_cpu_test.cpp
+"$out/guest_cpu_test"
 echo "QEMU display tests passed"

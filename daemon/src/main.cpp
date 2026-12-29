@@ -26,6 +26,7 @@
 #include "png.hpp"
 #include "renderer.hpp"
 #include "wm_size.hpp"
+#include "guest_cpu.hpp"
 #include "serial_wait.hpp"
 #include "util.hpp"
 
@@ -449,6 +450,7 @@ struct Instance {
   std::string renderer_used;
   bool software_fallback = false, renderer_fallback_attempted = false;
   bool accel_fallback_attempted = false;
+  bool plain_host_cpu = false;  // a boot retry goes back to the plain host CPU
   bool boot_retry_attempted = false;
   pid_t qemu_pid = 0;
   int64_t start_ms = 0, boot_ms = 0, boot_deadline_ms = 0;
@@ -788,6 +790,9 @@ static void boot_flow(Instance* I) {
     const int64_t timeout_ms = boot_timeout_ms();
     if (timeout_ms < kBootRetryMinTimeoutMs) return false;
     I->boot_retry_attempted = true;
+    // Drop the forced Intel vendor on the retry: a guest that stalls early with
+    // QEMU at half a core may be stuck on an Intel-only path of an AMD host.
+    I->plain_host_cpu = true;
     logmsg("[" + I->id + "] " + reason + "; restarting the guest once (boot retry)");
     pid_t pid = I->qemu_pid;
     if (pid <= 0) {
@@ -956,21 +961,24 @@ static void boot_flow(Instance* I) {
   const char *cpu_env = getenv("STACKLINUX_QEMU_CPU");
   std::string cpu_model = (cpu_env && *cpu_env) ? cpu_env : "Skylake-Client";
   // Under KVM keep the host CPU only when the host is a real Intel CPU.
-  std::string host_cpu = "host";
+  bool host_is_intel = false;
   {
     std::ifstream f("/proc/cpuinfo");
     std::string line;
     while (std::getline(f, line)) {
       if (line.rfind("vendor_id", 0) == 0) {
-        // Under KVM a named model still reports the host's CPUID vendor, so
-        // on an AMD host the guest says AuthenticAMD and Houdini refuses to
-        // start (Initialize library ... failed 0x00010002, run 125). Ask QEMU
-        // for the Intel vendor string too.
-        if (line.find("GenuineIntel") == std::string::npos) host_cpu = cpu_model + ",vendor=GenuineIntel";
+        host_is_intel = line.find("GenuineIntel") != std::string::npos;
         break;
       }
     }
   }
+  // A named model still reports the host CPUID vendor, so on an AMD host the
+  // guest says AuthenticAMD and Houdini refuses to start (run 125). The Intel
+  // vendor override fixes that. The retry after a stalled boot drops it again,
+  // because an Intel-only path on an AMD host is one suspected cause of a stall.
+  const std::string host_cpu = sl::select_guest_cpu(kvm, host_is_intel, cpu_model,
+                                                   I->plain_host_cpu);
+  logmsg("[" + I->id + "] guest cpu: " + (kvm ? host_cpu : cpu_model));
   if (kvm) { argv.insert(argv.end(), {"-accel", "kvm", "-cpu", host_cpu}); }
   else { argv.insert(argv.end(), {"-accel", "tcg,thread=multi", "-cpu", cpu_model}); }
   argv.insert(argv.end(), {"-smp", std::to_string(I->cpus), "-m", std::to_string(I->mem_mb),
@@ -2457,6 +2465,7 @@ static bool start_instance(Instance* I) {
   I->software_fallback = false;
   I->renderer_fallback_attempted = false;
   I->accel_fallback_attempted = false;
+  I->plain_host_cpu = false;
   I->boot_retry_attempted = false;
   I->last_error.clear();
   I->start_ms = wall_ms();
