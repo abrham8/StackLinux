@@ -25,6 +25,7 @@
 #include "keymap.hpp"
 #include "png.hpp"
 #include "renderer.hpp"
+#include "serial_wait.hpp"
 #include "util.hpp"
 
 using namespace sl;
@@ -732,43 +733,6 @@ static void waydroid_flow(Instance* I) {
   }
 }
 
-static bool serial_wait(SerialConsole& sc, const std::string& pat, int timeout_ms, std::atomic<bool>& run,
-                        const std::function<void(size_t)>& progress = nullptr, std::string* tail = nullptr,
-                        const std::string& log_path = "",
-                        const std::function<bool()>& wedged = nullptr) {
-  std::string acc;
-  FILE* logf = log_path.empty() ? nullptr : fopen(log_path.c_str(), "ab");
-  int64_t end = now_ms() + timeout_ms;
-  int64_t next_note = now_ms() + 60000;
-  char buf[65536];
-  while (run && now_ms() < end) {
-    if (acc.find(pat) != std::string::npos) break;
-    // A guest that has stopped printing and stopped using CPU will not recover,
-    // so leave the wait early and let the caller retry the boot.
-    if (wedged && wedged()) {
-      if (logf) fclose(logf);
-      logf = nullptr;
-      if (tail) *tail = acc.size() > 2000 ? acc.substr(acc.size() - 2000) : acc;
-      return false;
-    }
-    struct pollfd pf{sc.fd, POLLIN, 0};
-    int pr = poll(&pf, 1, 300);
-    if (now_ms() >= next_note) {
-      next_note = now_ms() + 60000;
-      if (progress) progress(acc.size());
-    }
-    if (pr <= 0) continue;
-    ssize_t k = recv(sc.fd, buf, sizeof(buf), 0);
-    if (k <= 0) break;
-    acc.append(buf, (size_t)k);
-    if (logf) { fwrite(buf, 1, (size_t)k, logf); fflush(logf); }
-    if (acc.size() > (4u << 20)) acc = acc.substr(acc.size() - (1u << 20));
-  }
-  if (logf) fclose(logf);
-  if (tail) *tail = acc.size() > 2000 ? acc.substr(acc.size() - 2000) : acc;
-  return acc.find(pat) != std::string::npos;
-}
-
 // Pick a free QEMU VNC display number (0..99) whose TCP port 5900+d is free.
 // QEMU's -vnc host:d takes a display number, not a raw TCP port.
 static int pick_free_vnc_display(int avoid_a, int avoid_b, int* out_port) {
@@ -1175,30 +1139,17 @@ static void boot_flow(Instance* I) {
     // the console silent after a few early kernel lines (runs 124 and 128). CPU
     // use is no sign of life, so silence on the console is what counts: no new
     // bytes in serial.log for 3 minutes marks the boot wedged. Then retry once.
-    int64_t wedge_bytes = file_size(serial_log);
-    int64_t wedge_since = now_ms();
-    bool wedge_seen = false;
-    auto wedge_check = [&]() {
-      if (!proc_alive(I->qemu_pid)) return false;
-      int64_t b = file_size(serial_log);
-      if (b != wedge_bytes) {
-        wedge_bytes = b;
-        wedge_since = now_ms();
-        return false;
-      }
-      if (now_ms() - wedge_since >= 180000) {
-        wedge_seen = true;
-        return true;
-      }
-      return false;
-    };
+    BootWedge wedge;
+    wedge.log_path = serial_log;
+    wedge.start();
+    auto wedge_check = [&]() { return wedge.check(proc_alive(I->qemu_pid)); };
     shell_ok = serial_wait(sc, "console:/ #", (int)shell_wait_ms, I->running,
                            [&](size_t seen) {
                              logmsg("[" + I->id + "] serial: " + std::to_string(seen) +
                                     " bytes, no console prompt yet");
                            },
                            &serial_tail, serial_log, wedge_check);
-    if (!shell_ok && wedge_seen) {
+    if (!shell_ok && wedge.fired) {
       logmsg("[" + I->id + "] guest wedged at boot: no console output for 3 min");
       log_serial_tail("boot wedge");
       if (retry_boot("guest wedged at boot (no console output for 3 min)")) return;

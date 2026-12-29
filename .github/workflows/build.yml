@@ -61,6 +61,9 @@ jobs:
       - name: adb recovery test
         run: bash scripts/test-adb-recover.sh
 
+      - name: Boot wedge test
+        run: bash scripts/test-boot-wedge.sh
+
       - name: Log rotation dry run
         run: bash scripts/test-log-rotate.sh --dry-run
 
