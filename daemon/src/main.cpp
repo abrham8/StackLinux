@@ -574,6 +574,54 @@ static bool console_restart_adbd(Instance* I, const std::function<void(const std
   return ok;
 }
 
+// A guest that reaches the console prompt but never finishes booting leaves
+// almost nothing to read: Android's own init writes to logd, not to the kernel
+// log, so serial.log ends at the prompt. Ask the guest itself, through the root
+// console shell, which init services are running and what logcat says, and keep
+// the answer in boot-probe.log next to serial.log.
+static void console_boot_probe(Instance* I) {
+  std::lock_guard<std::mutex> lk(I->serial_mu);
+  if (!I->serial_ready.load() || I->serial.fd < 0) return;
+  static std::atomic<int> seq{0};
+  const std::string base = "SLPROBE" + std::to_string(wall_ms()) + "_" +
+                           std::to_string(++seq);
+  const std::string begin = base + "BEGIN";
+  const std::string end = base + "END";
+  const std::string cmd =
+      "echo " + begin + "; "
+      "for s in zygote surfaceflinger bootanim adbd netd vold installd; do "
+      "echo SVC_$s=$(getprop init.svc.$s); done; "
+      "echo BOOTCOMPLETED=$(getprop sys.boot_completed); "
+      "echo UPTIME=$(cut -d' ' -f1 /proc/uptime); "
+      "echo LOGSTART; logcat -d -t 60 2>&1 | tail -60; echo LOGEND; "
+      "echo PSSTART; ps -A 2>/dev/null | head -30; echo PSEND; "
+      "echo " + end;
+  logmsg("[" + I->id + "] boot probe: asking the guest console what its init has started");
+  I->serial.drain(150);
+  I->serial.send_line(cmd);
+  std::string out;
+  const bool got_end = I->serial.wait_for(end, 60000, &out);
+  append_file(I->run_dir() + "/serial.log", out);
+  append_file(I->run_dir() + "/boot-probe.log", out + "\n");
+  auto value = [&](const std::string& key) {
+    const size_t p = out.find(key);
+    if (p == std::string::npos) return std::string();
+    const size_t s = p + key.size();
+    const size_t e = out.find_first_of("\r\n", s);
+    return trim(out.substr(s, e == std::string::npos ? std::string::npos : e - s));
+  };
+  std::string svc;
+  for (const char* s : {"zygote", "surfaceflinger", "bootanim", "adbd"}) {
+    const std::string v = value(std::string("SVC_") + s + "=");
+    svc += std::string(s) + "=" + (v.empty() ? "<none>" : v) + " ";
+  }
+  if (!got_end) logmsg("[" + I->id + "] boot probe: the guest console did not answer in time");
+  logmsg("[" + I->id + "] boot probe: " + trim(svc) +
+         "boot_completed=" + (value("BOOTCOMPLETED=").empty() ? "<none>" : value("BOOTCOMPLETED=")) +
+         " uptime=" + (value("UPTIME=").empty() ? "<none>" : value("UPTIME=")) +
+         " (full answer in boot-probe.log)");
+}
+
 // Shared daemon-side adb recovery. The health timer and the app-install path
 // both call this, so they use one sequence, one lock, and one status counter.
 static bool adb_recover_instance(Instance* I, const std::string& reason) {
@@ -1190,6 +1238,9 @@ static void boot_flow(Instance* I) {
              std::to_string(serial_tail.size()) + " bytes in " + serial_log + ")");
   }
   I->serial_ready = shell_ok;
+  // Read the guest's own view of the boot before waiting on adb: a guest that
+  // stops half way leaves no other trace, because its init logs to logd only.
+  if (shell_ok && I->running) console_boot_probe(I);
   if (!I->running) return;
   auto qemu_alive = [&]() { return proc_alive(I->qemu_pid); };
   // Mark the boot failed and stop the VM so a failed attempt leaves nothing running.
