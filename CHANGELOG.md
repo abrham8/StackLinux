@@ -3,6 +3,28 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## v0.1.13-beta
+
+- Added: 64-bit ARM (arm64-v8a) apps now run in the QEMU backend through
+  Houdini. The guest reports `x86_64,arm64-v8a` in `ro.product.cpu.abilist64`,
+  and both Houdini ABIs are installed. First proof: the arm64 Roblox APK
+  (`com.roblox.client`) installs, launches, and draws its first screen in
+  2 s on a normal boot (boot check run 129).
+- Fixed: Houdini failed to start on AMD hosts under KVM with
+  `Initialize library failed(0x00010002)`, its GenuineIntel CPUID check.
+  QEMU now uses `-cpu Skylake-Client,vendor=GenuineIntel` when the host CPU
+  is not Intel.
+- Fixed: the boot check finds the app pid even when `pidof` and `ps` return
+  nothing.
+- Fixed: a boot that goes silent is retried early. No new bytes in
+  `serial.log` for 3 min during the console wait, or 4 min during the adb
+  wait, marks the boot as wedged, logs the console tail, and starts the guest
+  once more. Before, a wedged boot used the full timeout twice.
+- Fixed: `build.prop` keeps the ARM ABI list when Houdini is installed with
+  `--no-service`.
+- Fixed: host adb recovery restarts the guest `adbd` from the serial console
+  when the link drops.
+
 ## v0.1.12-beta
 
 - Added: a VNC frame source for the software display path, so frame capture no
