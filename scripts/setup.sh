@@ -324,6 +324,22 @@ SLNET_RC
         exit 1
       fi
     fi
+    # Keep the guest's own log on the serial console. Android-x86's initrd turns
+    # printk off unless DEBUG or INSTALL is set, so a guest that stops part way
+    # through the boot left an empty serial.log and six runs gave nothing to read.
+    # DEBUG=1 is not a substitute: it stops at a debug shell and waits for the
+    # word "exit". Patch the initrd instead, so every boot keeps its log.
+    case "${STACKLINUX_INITRD_PATCH:-1}" in
+      0|no|false|off|skip)
+        echo "Skipping the initrd console-log patch (STACKLINUX_INITRD_PATCH=$STACKLINUX_INITRD_PATCH)"
+        ;;
+      *)
+        if [ -s data/system/initrd.img ]; then
+          python3 scripts/patch-initrd.py data/system/initrd.img ||
+            echo "WARNING: the initrd console-log patch failed; the guest log will be silent again."
+        fi
+        ;;
+    esac
     # The system disk must hold the system image and the ramdisk, with room for
     # the guest to write. The image can be bigger after the Houdini install.
     SYSMB=$(( $(stat -c %s data/iso-build/system.img) / 1024 / 1024 + 800 ))
