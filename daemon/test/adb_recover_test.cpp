@@ -168,6 +168,47 @@ exit 0
     CHECK(line.rfind("adb-recover:", 0) == 0, "second recovery log must keep adb-recover prefix");
   }
 
+  // Console path: restarting adbd through the guest shell restores the link
+  // without restarting the host adb server.
+  write_file_exec(state + "/shell_dead", "");
+  std::remove((state + "/calls.log").c_str());
+  logs.clear();
+  int console_calls = 0;
+  auto console_restart = [&]() {
+    ++console_calls;
+    std::remove((state + "/shell_dead").c_str());
+    return true;
+  };
+  rep = AdbRecovery::recover(adb, adb.serial, lock_path, log, std::function<bool()>(), 15000,
+                             console_restart);
+  CHECK(rep.ok, "console recovery should restore the link");
+  CHECK(rep.path == "console", "console recovery should record path=console");
+  CHECK(console_calls == 1, "console recovery should call the console restart");
+  const std::string console_host_calls = read_all(state + "/calls.log");
+  CHECK(console_host_calls.find("kill-server") == std::string::npos,
+        "console path must not restart the host adb server when it succeeds");
+  bool saw_console_result = false;
+  for (const std::string& line : logs) {
+    if (line.find("recovery path=console result=healthy") != std::string::npos)
+      saw_console_result = true;
+  }
+  CHECK(saw_console_result, "console recovery must log path=console and result");
+
+  // A failed console path must fall back to the host recovery steps.
+  write_file_exec(state + "/shell_dead", "");
+  std::remove((state + "/calls.log").c_str());
+  logs.clear();
+  auto console_fails = []() { return false; };
+  rep = AdbRecovery::recover(adb, adb.serial, lock_path, log, std::function<bool()>(), 15000,
+                             console_fails);
+  CHECK(rep.ok && rep.path == "host", "failed console path must fall back to host recovery");
+  bool saw_host_result = false;
+  for (const std::string& line : logs) {
+    if (line.find("recovery path=host result=healthy") != std::string::npos)
+      saw_host_result = true;
+  }
+  CHECK(saw_host_result, "host fallback must log path=host and result");
+
   std::string cleanup = "rm -rf '" + dir + "'";
   if (system(cleanup.c_str()) != 0) {}
   if (g_failures == 0) {
