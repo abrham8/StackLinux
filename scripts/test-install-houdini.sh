@@ -119,6 +119,18 @@ case "$out" in
   *) fail "fake-libs+arm64 refuses arm32-only layout" ;;
 esac
 
+# 6b. the fake-libs+arm32 filter needs the arm32 half
+out="$(STACKLINUX_HOUDINI_FILES=fake-libs+arm32 bash "$SCRIPT" --image "$IMAGE" --abi arm64 2>&1 || true)"
+case "$out" in
+  *"needs --abi arm32 or both"*) pass "fake-libs+arm32 refuses arm64-only layout" ;;
+  *) fail "fake-libs+arm32 refuses arm64-only layout" ;;
+esac
+out="$(STACKLINUX_HOUDINI_FILES=fake-libs+arm32 bash "$SCRIPT" --image "$IMAGE" --dry-run 2>&1 || true)"
+case "$out" in
+  *"file filter: fake-libs+arm32"*) pass "fake-libs+arm32 dry run is accepted" ;;
+  *) fail "fake-libs+arm32 dry run is accepted" ;;
+esac
+
 # 7. a small image refuses to grow when asked not to
 if bash "$SCRIPT" --image "$IMAGE" --no-grow --work "$TMP/work" 2>&1 | grep -q "run again without --no-grow"; then
   pass "--no-grow stops when the image is too small"
