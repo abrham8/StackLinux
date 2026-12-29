@@ -442,6 +442,12 @@ struct Instance {
   std::string adb_last_recovery_path;
   SerialConsole serial;
   std::atomic<bool> serial_ready{false};
+  // Set when the guest console itself answers sys.boot_completed=1. A boot that
+  // finished while adb stayed down is still a finished boot, and the console can
+  // restart adbd (run 144: the guest reached boot_completed at 5 min and the
+  // daemon called it a timeout because adb never answered).
+  std::atomic<bool> probe_booted{false};
+  std::atomic<int64_t> probe_booted_ms{0};
   std::mutex serial_mu;
   std::mutex adb_recover_mu;
   std::string state = "stopped";  // stopped|starting|booting|online|error
@@ -617,6 +623,10 @@ static void console_boot_probe(Instance* I, const std::string& when) {
     const size_t e = section.find_first_of("\r\n", s);
     return trim(section.substr(s, e == std::string::npos ? std::string::npos : e - s));
   };
+  if (value("BOOTCOMPLETED=") == "1") {
+    I->probe_booted = true;
+    I->probe_booted_ms = wall_ms();
+  }
   std::string svc;
   for (const char* s : {"zygote", "surfaceflinger", "bootanim", "adbd"}) {
     const std::string v = value(std::string("SVC_") + s + "=");
@@ -891,6 +901,8 @@ static void boot_flow(Instance* I) {
       I->boot_completed = false;
       I->boot_ms = 0;
     }
+    I->probe_booted = false;
+    I->probe_booted_ms = 0;
     {
       std::lock_guard<std::mutex> lk(I->frame_mu);
       I->rgba.clear();
@@ -1464,9 +1476,23 @@ static void boot_flow(Instance* I) {
       break;
     }
     if (!qemu_alive()) { setstate("error", "qemu process exited during boot"); return; }
-    if (I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms())) != "device")
+    // The console says the framework is up, but adb does not answer: restart
+    // adbd from the root console instead of waiting out the boot budget.
+    if (I->probe_booted.load() &&
+        I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms())) != "device") {
+      const int64_t since = now_ms() - I->probe_booted_ms.load();
+      if (since > 30000) {
+        logmsg("[" + I->id + "] console reports boot complete; restarting adbd from the guest console");
+        console_restart_adbd(I, [&](const std::string& s) { logmsg("[" + I->id + "] " + s); });
+        I->adb.disconnect(I->adb.serial);
+        I->adb.connect(I->serial_name(),
+                       (int)std::min<int64_t>(20000, remaining_boot_ms()));
+        I->probe_booted_ms = now_ms();
+      }
+    } else if (I->adb.state((int)std::min<int64_t>(10000, remaining_boot_ms())) != "device") {
       I->adb.connect(I->serial_name(),
                      (int)std::min<int64_t>(20000, remaining_boot_ms()));
+    }
     usleep((useconds_t)std::min<int64_t>(3000, remaining_boot_ms()) * 1000);
   }
   if (!I->running) return;
