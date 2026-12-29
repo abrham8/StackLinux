@@ -6,6 +6,11 @@
 # Why Houdini and not libndk: libndk needs Android 11 (API 30) or newer, and the
 # beta image is Android 9 (API 28). Houdini 9.0 has both arm64 and arm32, so
 # arm64-only games (for example Roblox mobile) can install and run.
+#
+# Note: the ramdisk default.prop wins over build.prop at boot. The stock
+# Android 9 ramdisk sets its own native bridge (libnb.so), so the build.prop
+# line is ignored unless the ramdisk default.prop is patched too. Use
+# --no-ramdisk or STACKLINUX_HOUDINI_RAMDISK=0 to skip that patch.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +25,11 @@ IMAGE="${STACKLINUX_SYSTEM_IMG:-$ROOT/data/iso-build/system.img}"
 WORK="${STACKLINUX_HOUDINI_DIR:-$ROOT/data/houdini}"
 ABI=both
 RAMDISKS=()
+RAMDISK_PATCH=1
+SERVICE_PARTS=1
+FILES_FILTER=all
+KEEP_SCRIPT=0
+KEEP_RC=0
 DRY_RUN=0
 GROW=1
 VERIFY=0
@@ -27,6 +37,34 @@ KEEP=0
 
 # Free space to keep free after the copy. ext4 needs room to work.
 MARGIN_MB=48
+
+# Same label as the stock /system/bin and /system/lib* files.
+SELINUX_CONTEXT="u:object_r:system_file:s0"
+
+# Env switch to skip the ramdisk default.prop patch. The default stays on.
+case "${STACKLINUX_HOUDINI_RAMDISK:-1}" in
+  0|no|false|off|skip) RAMDISK_PATCH=0 ;;
+esac
+
+# Env switch to install only the Houdini binaries and libs (no boot rc,
+# enable_nativebridge, binfmt entries or property patches).
+case "${STACKLINUX_HOUDINI_SERVICE:-1}" in
+  0|no|false|off|skip) SERVICE_PARTS=0 ;;
+esac
+case "${STACKLINUX_HOUDINI_SCRIPT:-0}" in
+  1|yes|true|on) KEEP_SCRIPT=1 ;;
+esac
+case "${STACKLINUX_HOUDINI_RC:-0}" in
+  1|yes|true|on) KEEP_RC=1 ;;
+esac
+case "${STACKLINUX_HOUDINI_FILES:-all}" in
+  ""|all) FILES_FILTER=all ;;
+  fake-libs) FILES_FILTER=fake-libs ;;
+  no-fake-libs) FILES_FILTER=no-fake-libs ;;
+  "fake-libs+arm64"|"fake-libs,arm64") FILES_FILTER=fake-libs+arm64 ;;
+  "fake-libs+arm32"|"fake-libs,arm32") FILES_FILTER=fake-libs+arm32 ;;
+  *) echo "Unsupported STACKLINUX_HOUDINI_FILES value: $STACKLINUX_HOUDINI_FILES (use all, fake-libs, no-fake-libs, fake-libs+arm64 or fake-libs+arm32)" >&2; exit 2 ;;
+esac
 
 usage() {
   cat <<'EOF'
@@ -45,6 +83,18 @@ Options:
                     (default: data/houdini)
   --ramdisk PATH    also set the native bridge in this ramdisk default.prop
                     (repeatable; the ramdisk overrides build.prop at boot)
+  --no-ramdisk      skip the ramdisk default.prop patch (same as
+                    STACKLINUX_HOUDINI_RAMDISK=0)
+  --no-service      install binaries and libs only: skip the boot rc,
+                    enable_nativebridge, binfmt entries, build.prop and
+                    ramdisk property patches
+  --keep-script     with --no-service, keep /system/bin/enable_nativebridge
+  --keep-rc         with --no-service, keep the stacklinux-houdini.rc service
+  --only GROUP      file filter: all (default), fake-libs (only
+                    fake-libs/libart.so and fake-libs64/libart.so),
+                    no-fake-libs (all files except those two),
+                    fake-libs+arm64 (the fake-libs pair plus the arm64 half)
+                    or fake-libs+arm32 (the fake-libs pair plus the arm32 half)
   --no-grow         do not grow the image when it has too little free space
   --verify          only check what is in the image, change nothing
   --dry-run         print the plan, change nothing
@@ -59,6 +109,12 @@ Examples:
 Environment:
   STACKLINUX_SYSTEM_IMG   same as --image
   STACKLINUX_HOUDINI_DIR  same as --work
+  STACKLINUX_HOUDINI_RAMDISK  0 skips the ramdisk default.prop patch
+  STACKLINUX_HOUDINI_SERVICE  0 installs only binaries and libs
+  STACKLINUX_HOUDINI_SCRIPT   1 keeps enable_nativebridge with SERVICE=0
+  STACKLINUX_HOUDINI_RC       1 keeps the boot rc service with SERVICE=0
+  STACKLINUX_HOUDINI_FILES    all (default), fake-libs, no-fake-libs,
+                              fake-libs+arm64 or fake-libs+arm32
 EOF
 }
 
@@ -68,6 +124,11 @@ while [ "$#" -gt 0 ]; do
     --abi) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; ABI="$2"; shift 2 ;;
     --work) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; WORK="$2"; shift 2 ;;
     --ramdisk) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; RAMDISKS+=("$2"); shift 2 ;;
+    --no-ramdisk) RAMDISK_PATCH=0; shift ;;
+    --no-service) SERVICE_PARTS=0; shift ;;
+    --keep-script) KEEP_SCRIPT=1; shift ;;
+    --keep-rc) KEEP_RC=1; shift ;;
+    --only) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; FILES_FILTER="$2"; shift 2 ;;
     --no-grow) GROW=0; shift ;;
     --verify) VERIFY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -80,6 +141,28 @@ done
 case "$ABI" in
   arm64|arm32|both) ;;
   *) echo "Unsupported --abi value: $ABI (use arm64, arm32 or both)" >&2; exit 2 ;;
+esac
+case "$FILES_FILTER" in
+  all|fake-libs|no-fake-libs|fake-libs+arm64|fake-libs+arm32) ;;
+  *) echo "Unsupported --only value: $FILES_FILTER (use all, fake-libs, no-fake-libs, fake-libs+arm64 or fake-libs+arm32)" >&2; exit 2 ;;
+esac
+# The fake-libs pair is only two files, so never add boot service parts to it.
+if [ "$FILES_FILTER" = "fake-libs" ]; then SERVICE_PARTS=0; fi
+# The arm64 half only exists in the arm64 and both payload layouts, and the
+# arm32 half only in the arm32 and both layouts.
+case "$FILES_FILTER" in
+  fake-libs+arm64)
+    case "$ABI" in
+      arm64|both) ;;
+      *) echo "--only fake-libs+arm64 needs --abi arm64 or both (got $ABI)" >&2; exit 2 ;;
+    esac
+    ;;
+  fake-libs+arm32)
+    case "$ABI" in
+      arm32|both) ;;
+      *) echo "--only fake-libs+arm32 needs --abi arm32 or both (got $ABI)" >&2; exit 2 ;;
+    esac
+    ;;
 esac
 
 say() { printf '[houdini] %s\n' "$*"; }
@@ -212,6 +295,49 @@ stage_payload() {
       ;;
   esac
 
+  case "$FILES_FILTER" in
+    fake-libs)
+      find "$stage" -type f ! -path "$stage/fake-libs/libart.so" ! -path "$stage/fake-libs64/libart.so" -delete
+      find "$stage" -depth -mindepth 1 -type d -empty -delete
+      [ -f "$stage/fake-libs/libart.so" ] && [ -f "$stage/fake-libs64/libart.so" ] ||
+        die "the payload has no fake-libs/libart.so and fake-libs64/libart.so pair"
+      ;;
+    no-fake-libs)
+      rm -f "$stage/fake-libs/libart.so" "$stage/fake-libs64/libart.so"
+      find "$stage" -depth -mindepth 1 -type d -empty -delete
+      ;;
+    fake-libs+arm64)
+      # Keep the stock fake-libs stubs and the arm64 half: bin/houdini64,
+      # lib64/libhoudini.so and lib64/arm64/. Drop every arm32 file.
+      find "$stage" -type f \
+        ! -path "$stage/fake-libs/libart.so" \
+        ! -path "$stage/fake-libs64/libart.so" \
+        ! -path "$stage/lib64/libhoudini.so" \
+        ! -path "$stage/lib64/arm64/*" \
+        ! -path "$stage/bin/houdini64" -delete
+      find "$stage" -depth -mindepth 1 -type d -empty -delete
+      [ -f "$stage/fake-libs/libart.so" ] && [ -f "$stage/fake-libs64/libart.so" ] ||
+        die "the payload has no fake-libs/libart.so and fake-libs64/libart.so pair"
+      [ -f "$stage/bin/houdini64" ] || die "the payload has no bin/houdini64"
+      [ -f "$stage/lib64/libhoudini.so" ] || die "the payload has no lib64/libhoudini.so"
+      ;;
+    fake-libs+arm32)
+      # Keep the stock fake-libs stubs and the arm32 half: bin/houdini,
+      # lib/libhoudini.so and lib/arm/. Drop every arm64 file.
+      find "$stage" -type f \
+        ! -path "$stage/fake-libs/libart.so" \
+        ! -path "$stage/fake-libs64/libart.so" \
+        ! -path "$stage/lib/libhoudini.so" \
+        ! -path "$stage/lib/arm/*" \
+        ! -path "$stage/bin/houdini" -delete
+      find "$stage" -depth -mindepth 1 -type d -empty -delete
+      [ -f "$stage/fake-libs/libart.so" ] ||
+        die "the payload has no fake-libs/libart.so"
+      [ -f "$stage/bin/houdini" ] || die "the payload has no bin/houdini"
+      [ -f "$stage/lib/libhoudini.so" ] || die "the payload has no lib/libhoudini.so"
+      ;;
+  esac
+
   # No /proc/cpuinfo mount: Houdini wants to see x86 host information there, and
   # it tries to put its own x86 cpuinfo in place itself. The old StackLinux
   # script mounted an ARM cpuinfo instead, which is the opposite of what it
@@ -221,6 +347,16 @@ stage_payload() {
 }
 
 payload_bytes() { du -sb --apparent-size "$1" | cut -f1; }
+
+# debugfs has no sif field for extended attributes, so write the
+# security.selinux xattr with ea_set. The value ends in a NUL byte, like the
+# label that libselinux writes.
+selinux_value_file() {
+  local f
+  f="$(mktemp)"
+  printf '%s\0' "$SELINUX_CONTEXT" > "$f"
+  printf '%s' "$f"
+}
 
 # Relative paths of the staged files, one per line.
 staged_files() { (cd "$1" && find . -type f | sed 's|^\./||' | sort); }
@@ -268,7 +404,9 @@ patch_build_prop() {
   debugfs -w -R "sif $prefix/build.prop mode 0100600" "$IMAGE" >/dev/null 2>&1
   debugfs -w -R "sif $prefix/build.prop uid 0" "$IMAGE" >/dev/null 2>&1
   debugfs -w -R "sif $prefix/build.prop gid 0" "$IMAGE" >/dev/null 2>&1
-  rm -f "$bp"
+  local sel; sel="$(selinux_value_file)"
+  debugfs -w -R "ea_set -f $sel $prefix/build.prop security.selinux" "$IMAGE" >/dev/null 2>&1
+  rm -f "$bp" "$sel"
 }
 
 # ---------------------------------------------------------------- init service
@@ -276,8 +414,9 @@ patch_build_prop() {
 # boot. enable_nativebridge does that; this init service runs it once Android
 # starts, before any app is launched.
 write_binfmt_init() {
-  local prefix="$1" rc
+  local prefix="$1" rc sel
   rc="$(mktemp)"
+  sel="$(selinux_value_file)"
   cat > "$rc" <<'EOF'
 # StackLinux ARM translation (added by scripts/install-houdini.sh).
 # Registers the Houdini binfmt_misc entries on every boot. They are kernel
@@ -289,52 +428,79 @@ EOF
     debugfs -w -R "rm $prefix/etc/init/stacklinux-houdini.rc" "$IMAGE" >/dev/null 2>&1
     debugfs -w -R "write $rc $prefix/etc/init/stacklinux-houdini.rc" "$IMAGE" >/dev/null 2>&1
     debugfs -w -R "sif $prefix/etc/init/stacklinux-houdini.rc mode 0100644" "$IMAGE" >/dev/null 2>&1
+    debugfs -w -R "ea_set -f $sel $prefix/etc/init/stacklinux-houdini.rc security.selinux" "$IMAGE" >/dev/null 2>&1
     say "added the boot service $prefix/etc/init/stacklinux-houdini.rc"
   else
     say "WARN: no $prefix/etc/init folder, so binfmt is not registered at boot"
   fi
-  rm -f "$rc"
+  rm -f "$rc" "$sel"
 }
 
 # ---------------------------------------------------------------- verify
 verify_image() {
   local prefix; prefix="$(image_prefix)"
+  local bad=0
+  if [ "$FILES_FILTER" = "fake-libs" ]; then
+    say "file filter: fake-libs"
+    local f
+    for f in fake-libs/libart.so fake-libs64/libart.so; do
+      if image_has "$prefix/$f" && [ "$(image_file_size "$prefix/$f")" != "0" ]; then
+        printf '  OK   %s\n' "/$f"
+      else
+        printf '  MISS %s\n' "/$f"
+        bad=1
+      fi
+    done
+    if [ "$bad" = 0 ]; then
+      say "PASS: the Houdini fake-libs files are in the image"
+    else
+      say "FAIL: the image is not complete. Run the installer without --verify."
+    fi
+    return "$bad"
+  fi
   local bp; bp="$(mktemp)"
   debugfs -R "dump $prefix/build.prop $bp" "$IMAGE" >/dev/null 2>&1
-  local bad=0
-  say "build.prop at $prefix/build.prop"
-  while IFS= read -r prop; do
-    if grep -qxF "$prop" "$bp"; then
-      printf '  OK   %s\n' "$prop"
-    else
-      printf '  MISS %s\n' "$prop"
-      bad=1
-    fi
-  done <<'EOF'
+  if [ "$SERVICE_PARTS" = 1 ]; then
+    say "build.prop at $prefix/build.prop"
+    while IFS= read -r prop; do
+      if grep -qxF "$prop" "$bp"; then
+        printf '  OK   %s\n' "$prop"
+      else
+        printf '  MISS %s\n' "$prop"
+        bad=1
+      fi
+    done <<'EOF'
 ro.dalvik.vm.native.bridge=libhoudini.so
 ro.enable.native.bridge.exec=1
 ro.dalvik.vm.isa.arm=x86
 ro.dalvik.vm.isa.arm64=x86_64
 EOF
-  # A second, older line with 0 would be read after the good one by some
-  # loaders, so refuse it instead of hoping.
-  if grep -qx 'ro\.enable\.native\.bridge\.exec=0' "$bp"; then
-    printf '  MISS ro.enable.native.bridge.exec=0 is still in build.prop\n'
-    bad=1
+    # A second, older line with 0 would be read after the good one by some
+    # loaders, so refuse it instead of hoping.
+    if grep -qx 'ro\.enable\.native\.bridge\.exec=0' "$bp"; then
+      printf '  MISS ro.enable.native.bridge.exec=0 is still in build.prop\n'
+      bad=1
+    fi
+    local abis; abis="$(grep '^ro\.product\.cpu\.abilist=' "$bp" | head -1)"
+    case "$abis" in
+      *arm64-v8a*|*armeabi-v7a*) printf '  OK   %s\n' "$abis" ;;
+      *) printf '  MISS an ARM ABI in: %s\n' "${abis:-<none>}"; bad=1 ;;
+    esac
+  else
+    printf '  SKIP build.prop property patch (service parts disabled)\n'
   fi
-  local abis; abis="$(grep '^ro\.product\.cpu\.abilist=' "$bp" | head -1)"
-  case "$abis" in
-    *arm64-v8a*|*armeabi-v7a*) printf '  OK   %s\n' "$abis" ;;
-    *) printf '  MISS an ARM ABI in: %s\n' "${abis:-<none>}"; bad=1 ;;
-  esac
   rm -f "$bp"
 
   # Check only the parts that this image has: the arm64 half, the arm32 half,
   # or both.
   local f arch64=0 arch32=0
   local -a want=()
-  has_arch64 "$prefix" && { arch64=1; want+=(/lib64/libhoudini.so /bin/houdini64 /lib64/arm64/libc.so /etc/binfmt_misc/arm64_dyn); }
-  has_arch32 "$prefix" && { arch32=1; want+=(/lib/libhoudini.so /bin/houdini /lib/arm/libc.so /etc/binfmt_misc/arm_dyn); }
+  has_arch64 "$prefix" && { arch64=1; want+=(/lib64/libhoudini.so /bin/houdini64 /lib64/arm64/libc.so); }
+  has_arch32 "$prefix" && { arch32=1; want+=(/lib/libhoudini.so /bin/houdini /lib/arm/libc.so); }
+  if [ "$SERVICE_PARTS" = 1 ]; then
+    [ "$arch64" = 1 ] && want+=(/etc/binfmt_misc/arm64_dyn)
+    [ "$arch32" = 1 ] && want+=(/etc/binfmt_misc/arm_dyn)
+  fi
   if [ "$arch64" = 0 ] && [ "$arch32" = 0 ]; then
     printf '  MISS libhoudini.so in /lib and /lib64\n'
     bad=1
@@ -349,20 +515,29 @@ EOF
   done
 
   # A ramdisk default.prop that still names another bridge beats the build.prop.
-  for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
-    if [ ! -s "$rd" ]; then
-      printf '  MISS ramdisk %s (not found)\n' "$rd"
-      bad=1
-      continue
-    fi
-    python3 "$ROOT/scripts/patch-default-prop.py" "$rd" --check \
-      ro.dalvik.vm.native.bridge=libhoudini.so >/dev/null 2>&1
-    case $? in
-      0) printf '  OK   ramdisk %s sets libhoudini.so\n' "$rd" ;;
-      1) printf '  MISS ramdisk %s does not set libhoudini.so\n' "$rd"; bad=1 ;;
-      *) printf '  OK   ramdisk %s has no default.prop (nothing overrides build.prop)\n' "$rd" ;;
-    esac
-  done
+  if [ "$SERVICE_PARTS" = 0 ]; then
+    printf '  SKIP ramdisk default.prop patch was not applied (service parts disabled)\n'
+  elif [ "$RAMDISK_PATCH" = 0 ]; then
+    printf '  SKIP ramdisk default.prop patch was not applied (--no-ramdisk / STACKLINUX_HOUDINI_RAMDISK=0)\n'
+  elif [ "${#RAMDISKS[@]}" = 0 ]; then
+    printf '  SKIP ramdisk default.prop patch was not applied (no --ramdisk given)\n'
+  else
+    printf '  INFO ramdisk default.prop patch was applied to the ramdisk(s)\n'
+    for rd in "${RAMDISKS[@]}"; do
+      if [ ! -s "$rd" ]; then
+        printf '  MISS ramdisk %s (not found)\n' "$rd"
+        bad=1
+        continue
+      fi
+      python3 "$ROOT/scripts/patch-default-prop.py" "$rd" --check \
+        ro.dalvik.vm.native.bridge=libhoudini.so >/dev/null 2>&1
+      case $? in
+        0) printf '  OK   ramdisk %s sets libhoudini.so\n' "$rd" ;;
+        1) printf '  MISS ramdisk %s does not set libhoudini.so\n' "$rd"; bad=1 ;;
+        *) printf '  OK   ramdisk %s has no default.prop (nothing overrides build.prop)\n' "$rd" ;;
+      esac
+    done
+  fi
   if [ "$bad" = 0 ]; then
     say "PASS: Houdini and the ARM properties are in the image"
   else
@@ -386,17 +561,47 @@ fi
 
 say "image: $IMAGE"
 say "ABI: $ABI"
+say "file filter: $FILES_FILTER"
 if [ "$DRY_RUN" = 1 ]; then
   say "plan: download Houdini $FOLDER (pin ${PIN:0:12}), stage the $ABI files,"
-  say "      write them into the image with debugfs, patch build.prop,"
-  say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
-  say "      add the binfmt boot service, then print what changed."
+  say "      write them into the image with debugfs,"
+  if [ "$SERVICE_PARTS" = 0 ]; then
+    say "      skip the boot rc, binfmt entries and property patches (--no-service),"
+  else
+    say "      patch build.prop,"
+    if [ "$RAMDISK_PATCH" = 1 ]; then
+      say "      patch the ramdisk default.prop ($(( ${#RAMDISKS[@]} )) file(s)),"
+    else
+      say "      skip the ramdisk default.prop patch,"
+    fi
+    say "      add the binfmt boot service,"
+  fi
+  say "      then print what changed."
   say "dry run: nothing was changed"
   exit 0
 fi
 
 fetch_payload
 STAGE="$(stage_payload)"
+if [ "$FILES_FILTER" = "fake-libs" ]; then
+  say "file filter: installing only fake-libs/libart.so and fake-libs64/libart.so"
+elif [ "$FILES_FILTER" = "no-fake-libs" ]; then
+  say "file filter: installing all files except the fake-libs pair"
+elif [ "$FILES_FILTER" = "fake-libs+arm64" ]; then
+  say "file filter: installing only the fake-libs pair and the arm64 half"
+elif [ "$FILES_FILTER" = "fake-libs+arm32" ]; then
+  say "file filter: installing only the fake-libs pair and the arm32 half"
+fi
+if [ "$SERVICE_PARTS" = 0 ]; then
+  if [ "$KEEP_SCRIPT" = 1 ]; then
+    say "boot parts disabled: keeping /system/bin/enable_nativebridge only"
+  else
+    rm -f "$STAGE/bin/enable_nativebridge"
+    say "boot parts disabled: installing binaries and libs only"
+  fi
+  rm -rf "$STAGE/etc/binfmt_misc"
+  say "no rc service, binfmt entries, build.prop or ramdisk changes"
+fi
 DIRS="$(staged_dirs "$STAGE")"
 BYTES="$(payload_bytes "$STAGE")"
 
@@ -455,6 +660,7 @@ done
 # One debugfs run for all the files: remove any older copy, write the new one,
 # then set owner and mode to what upstream asks for.
 CMDS="$(mktemp)"
+SELCTX="$(selinux_value_file)"
 {
   printf '%s\n' "$FILES" | while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -463,27 +669,43 @@ CMDS="$(mktemp)"
     printf 'sif %s/%s mode %s\n' "$PREFIX" "$f" "$(staged_mode "$f")"
     printf 'sif %s/%s uid 0\n' "$PREFIX" "$f"
     printf 'sif %s/%s gid 0\n' "$PREFIX" "$f"
+    printf 'ea_set -f %s %s/%s security.selinux\n' "$SELCTX" "$PREFIX" "$f"
   done
 } > "$CMDS"
 say "writing $COUNT files into the image (this takes a moment)"
 debugfs -w -f "$CMDS" "$IMAGE" >/dev/null 2>&1 || die "debugfs could not write the files"
-rm -f "$CMDS"
+rm -f "$CMDS" "$SELCTX"
 
-patch_build_prop "$PREFIX"
-write_binfmt_init "$PREFIX"
+if [ "$SERVICE_PARTS" = 1 ]; then
+  patch_build_prop "$PREFIX"
+  write_binfmt_init "$PREFIX"
+else
+  say "skipped build.prop properties (--no-service)"
+  if [ "$KEEP_RC" = 1 ]; then
+    write_binfmt_init "$PREFIX"
+  else
+    say "skipped the binfmt boot service (--no-service)"
+  fi
+fi
 
 # The ramdisk default.prop wins over build.prop, so the bridge has to be set
 # in both places. The stock Android 9 ramdisk says libnb.so and that silently
 # wins, even with the build.prop line in place.
-for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
-  [ -s "$rd" ] || { say "note: ramdisk $rd is missing, so its default.prop was not patched"; continue; }
-  if python3 "$ROOT/scripts/patch-default-prop.py" "$rd" \
-       ro.dalvik.vm.native.bridge=libhoudini.so ro.enable.native.bridge.exec=1; then
-    say "patched the ramdisk default.prop in $rd"
-  else
-    say "WARN: could not patch the ramdisk default.prop in $rd (the build.prop line is set)"
-  fi
-done
+if [ "$SERVICE_PARTS" = 0 ]; then
+  say "skipped the ramdisk default.prop patch (--no-service)"
+elif [ "$RAMDISK_PATCH" = 0 ]; then
+  say "skipped the ramdisk default.prop patch (--no-ramdisk / STACKLINUX_HOUDINI_RAMDISK=0)"
+else
+  for rd in ${RAMDISKS[@]+${RAMDISKS[@]}}; do
+    [ -s "$rd" ] || { say "note: ramdisk $rd is missing, so its default.prop was not patched"; continue; }
+    if python3 "$ROOT/scripts/patch-default-prop.py" "$rd" \
+         ro.dalvik.vm.native.bridge=libhoudini.so ro.enable.native.bridge.exec=1; then
+      say "patched the ramdisk default.prop in $rd"
+    else
+      say "WARN: could not patch the ramdisk default.prop in $rd (the build.prop line is set)"
+    fi
+  done
+fi
 
 if [ "$ABI" = arm64 ] && [ "$(image_file_size "$PREFIX/lib/libhoudini.so")" = "0" ]; then
   say "note: the image still has the empty 32-bit placeholder, so 32-bit ARM apps will not run."
