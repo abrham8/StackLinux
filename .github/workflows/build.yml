@@ -64,6 +64,9 @@ jobs:
       - name: Boot wedge test
         run: bash scripts/test-boot-wedge.sh
 
+      - name: QEMU display test
+        run: bash scripts/test-qemu-display.sh
+
       - name: Log rotation dry run
         run: bash scripts/test-log-rotate.sh --dry-run
 

@@ -29,6 +29,25 @@ inline std::string select_qemu_renderer(const std::string& requested, bool rende
   return qemu_has_virtio_vga_gl(device_help) ? "virgl" : "software";
 }
 
+// The QEMU display to pair with the guest GPU. A software or plain virtio 2D
+// adapter draws into the emulated frame buffer, so -display none is enough.
+// virtio-vga-gl sends guest GLES to the host GPU and needs an EGL display for
+// that, so it uses egl-headless. egl-headless also owns the display slot, and
+// QEMU allows one display, so -vnc cannot join it: the instance keeps the
+// scrcpy stream as its frame source and VNC stays off.
+struct QemuDisplay {
+  std::string args;  // the -display flag and its value, ready for argv
+  bool vnc;          // whether -vnc may still be added
+};
+
+inline QemuDisplay select_qemu_display(const std::string& renderer,
+                                       const std::string& render_node,
+                                       bool vnc_wanted) {
+  if (renderer == "virgl" && !render_node.empty())
+    return {"-display egl-headless,rendernode=" + render_node, false};
+  return {"-display none", vnc_wanted};
+}
+
 inline bool renderer_start_error(const std::string& message) {
   return message.find("not a valid device model name") != std::string::npos ||
          message.find("failed to create gbm device") != std::string::npos ||

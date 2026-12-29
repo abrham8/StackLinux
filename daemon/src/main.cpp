@@ -979,13 +979,29 @@ static void boot_flow(Instance* I) {
                            "-drive", "if=none,id=sys,file=" + sysdisk + ",format=raw,cache=unsafe",
                            "-device", "virtio-blk-pci,drive=sys,addr=0x4",
                            "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:" + std::to_string(I->adb_port) + "-10.0.2.15:5555",
-                           "-device", "virtio-net-pci,netdev=net0,addr=0x5",
-                           "-display", "none",
-                           "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
+                           "-device", "virtio-net-pci,netdev=net0,addr=0x5"});
+  // virtio-vga-gl needs an EGL display to reach the host GPU. That display owns
+  // QEMU's single display slot, so an instance on it loses VNC and keeps the
+  // scrcpy stream as its frame source.
+  const std::string render_node = render && exists("/dev/dri/renderD128") ? "/dev/dri/renderD128" : "";
+  const sl::QemuDisplay display = sl::select_qemu_display(renderer, render_node, vnc_display >= 0);
+  {
+    auto d = split(display.args, ' ');
+    argv.insert(argv.end(), d.begin(), d.end());
+  }
+  if (vnc_display >= 0 && !display.vnc) {
+    logmsg("[" + I->id + "] " + renderer + " needs the EGL display, so VNC is off for this instance");
+    {
+      std::lock_guard<std::mutex> lk(I->mu);
+      I->vnc_port = 0;
+    }
+    unlink((rd + "/vnc.port").c_str());
+  }
+  argv.insert(argv.end(), {"-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
                            "-device", "usb-kbd,bus=xhci.0"});
   // VNC is a separate QEMU display flag. It lets the daemon read the frame
   // buffer over RFB without a QMP screendump inside the QEMU main loop.
-  if (vnc_display >= 0) {
+  if (vnc_display >= 0 && display.vnc) {
     argv.insert(argv.end(), {"-vnc", "127.0.0.1:" + std::to_string(vnc_display)});
   }
   {
