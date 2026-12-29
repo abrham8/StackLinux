@@ -12,9 +12,6 @@ on:
       iso_sha256:
         description: SHA-256 of that image (empty = the 9.0-r2 checksum)
         default: ""
-      iso_name:
-        description: File name to save the image as
-        default: ""
       install_libndk:
         description: ARM translation step (empty = skip, verify = check the guest only, install = download and install)
         default: ""
@@ -103,7 +100,6 @@ jobs:
         env:
           STACKLINUX_ISO_URL: ${{ inputs.iso_url }}
           STACKLINUX_ISO_SHA256: ${{ inputs.iso_sha256 }}
-          STACKLINUX_ISO_NAME: ${{ inputs.iso_name }}
           STACKLINUX_WITH_HOUDINI: ${{ inputs.install_houdini }}
           STACKLINUX_HOUDINI_ABI: ${{ inputs.houdini_abi }}
           STACKLINUX_HOUDINI_RAMDISK: ${{ inputs.houdini_ramdisk }}
