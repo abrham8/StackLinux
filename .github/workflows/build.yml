@@ -67,6 +67,18 @@ jobs:
       - name: Guest screen capture dry run
         run: bash scripts/test-qmp-screendump.sh --dry-run
 
+      - name: Houdini installer dry run
+        run: bash scripts/test-install-houdini.sh --dry-run
+
+      - name: Default prop patcher dry run
+        run: bash scripts/test-patch-default-prop.sh --dry-run
+
+      - name: Stream recovery dry run
+        run: bash scripts/test-stream-recover.sh --dry-run
+
+      - name: Setup resume dry run
+        run: bash scripts/test-setup-resume.sh --dry-run
+
       - name: Script smoke tests
         run: bash scripts/smoke-test.sh
 
