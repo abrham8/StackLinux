@@ -279,13 +279,13 @@ SLNET_RC
       HOUDINI_FILES_ARGS=()
       case "${STACKLINUX_HOUDINI_FILES:-all}" in
         ""|all) ;;
-        fake-libs|no-fake-libs)
-          HOUDINI_FILES_ARGS+=(--only "$STACKLINUX_HOUDINI_FILES")
-          echo "Houdini file filter: $STACKLINUX_HOUDINI_FILES"
-          ;;
+        # The value goes straight to install-houdini.sh --only, which owns the
+        # list of valid filters. Keeping one list stops the two scripts from
+        # drifting apart (run 105 failed here with fake-libs+arm64).
         *)
-          echo "Unsupported STACKLINUX_HOUDINI_FILES value: $STACKLINUX_HOUDINI_FILES" >&2
-          exit 2
+          HOUDINI_FILES_SETTING="${STACKLINUX_HOUDINI_FILES//,/+}"
+          HOUDINI_FILES_ARGS+=(--only "$HOUDINI_FILES_SETTING")
+          echo "Houdini file filter: $HOUDINI_FILES_SETTING"
           ;;
       esac
       case "${STACKLINUX_HOUDINI_SERVICE:-1}" in
