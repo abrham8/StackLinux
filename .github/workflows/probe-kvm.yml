@@ -1,0 +1,37 @@
+name: Probe KVM
+
+# One-off check: does this runner let QEMU use hardware acceleration (KVM)?
+# StackLinux falls back to slow software CPU emulation (TCG) without it, and
+# boot time on TCG sits on the edge of the boot-check time limit.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Show the KVM device
+        run: |
+          echo "user: $(id)"
+          ls -l /dev/kvm || echo "no /dev/kvm"
+          grep -c -E 'vmx|svm' /proc/cpuinfo || true
+      - name: Install QEMU and cpu-checker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 cpu-checker
+      - name: Try to open /dev/kvm
+        run: |
+          sudo chmod 666 /dev/kvm || echo "chmod failed"
+          sudo kvm-ok || true
+          ls -l /dev/kvm || true
+      - name: Start QEMU with KVM for 5 seconds
+        run: |
+          set +e
+          timeout 5 qemu-system-x86_64 -accel kvm -m 256 -display none -nodefaults -serial none -monitor none
+          echo "qemu exit=$? (124 means it ran until the timeout)"
+      - name: Start QEMU with TCG for 5 seconds
+        run: |
+          set +e
+          timeout 5 qemu-system-x86_64 -accel tcg -m 256 -display none -nodefaults -serial none -monitor none
+          echo "qemu exit=$? (124 means it ran until the timeout)"
