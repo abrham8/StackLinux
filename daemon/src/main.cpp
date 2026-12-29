@@ -25,6 +25,7 @@
 #include "keymap.hpp"
 #include "png.hpp"
 #include "renderer.hpp"
+#include "wm_size.hpp"
 #include "serial_wait.hpp"
 #include "util.hpp"
 
@@ -1405,20 +1406,35 @@ static void boot_flow(Instance* I) {
   // Read the real panel size now that the framework is up; touch injection and
   // keymap coordinates are in device pixels.
   {
+    const int want_w = I->width, want_h = I->height;
+    int got_w = 0, got_h = 0;
     auto wr = I->adb.shell("wm size", 30000);
-    auto p = wr.out.find("Physical size: ");
-    if (p != std::string::npos) {
-      auto wh = split(trim(wr.out.substr(p + 15)), 'x');
-      if (wh.size() == 2) {
-        int w = atoi(wh[0].c_str()), h = atoi(wh[1].c_str());
-        if (w >= 320 && h >= 240 && w <= 4096 && h <= 4096) {
-          {
-            std::lock_guard<std::mutex> lk(I->mu);
-            I->width = w; I->height = h;
-          }
-          logmsg("[" + I->id + "] guest screen " + std::to_string(w) + "x" + std::to_string(h));
-        }
+    bool got = sl::parse_wm_size(wr.out, &got_w, &got_h);
+    // An instance that asked for another size gets Android's display override,
+    // so the guest really composes at that size: fewer pixels to draw on a
+    // software frame buffer, and a game window that matches its desktop window.
+    // The kernel mode still has to offer enough pixels for the size asked.
+    if (got && (want_w != got_w || want_h != got_h) && want_w >= 320 && want_h >= 240 &&
+        want_w <= 4096 && want_h <= 4096) {
+      I->adb.shell("wm size " + std::to_string(want_w) + "x" + std::to_string(want_h), 30000);
+      auto wr2 = I->adb.shell("wm size", 30000);
+      int ow = 0, oh = 0;
+      if (sl::parse_wm_size(wr2.out, &ow, &oh)) {
+        logmsg("[" + I->id + "] guest display override " + std::to_string(want_w) + "x" +
+               std::to_string(want_h) + " (was " + std::to_string(got_w) + "x" +
+               std::to_string(got_h) + ", now " + std::to_string(ow) + "x" +
+               std::to_string(oh) + ")");
+        got_w = ow;
+        got_h = oh;
+        got = true;
       }
+    }
+    if (got && got_w >= 320 && got_h >= 240 && got_w <= 4096 && got_h <= 4096) {
+      {
+        std::lock_guard<std::mutex> lk(I->mu);
+        I->width = got_w; I->height = got_h;
+      }
+      logmsg("[" + I->id + "] guest screen " + std::to_string(got_w) + "x" + std::to_string(got_h));
     }
     I->load_keymap();
   }
