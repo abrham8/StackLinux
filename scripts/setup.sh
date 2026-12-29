@@ -291,7 +291,7 @@ SLNET_RC
       case "${STACKLINUX_HOUDINI_SERVICE:-1}" in
         0|no|false|off|skip)
           HOUDINI_SERVICE_ARGS+=(--no-service)
-          echo "Skipping Houdini boot service and property changes (STACKLINUX_HOUDINI_SERVICE=$STACKLINUX_HOUDINI_SERVICE)"
+          echo "Skipping Houdini boot service (STACKLINUX_HOUDINI_SERVICE=$STACKLINUX_HOUDINI_SERVICE); the build.prop ABI list is still set so ARM APKs install"
           case "${STACKLINUX_HOUDINI_SCRIPT:-0}" in
             1|yes|true|on) HOUDINI_SERVICE_ARGS+=(--keep-script) ;;
           esac
