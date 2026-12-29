@@ -136,14 +136,18 @@ struct SerialConsole {
 };
 
 // Daemon-side adb health check and recovery shared by the health timer and the
-// app-install path. The guest VM is never restarted here: only the host adb
-// server, transport, and the daemon-owned scrcpy forward.
+// app-install path. When a writable guest console is available, recovery first
+// restarts adbd inside the guest. The host adb server, transport, and scrcpy
+// forward restart stays as the fallback.
 struct AdbRecovery {
   using LogFn = std::function<void(const std::string&)>;
   struct Report {
     bool ok = false;
     bool server_restarted = false;
     bool forward_restarted = false;
+    bool console_attempted = false;
+    bool console_ok = false;
+    std::string path = "host";
   };
 
   static bool healthy(const Adb& adb, int state_timeout_ms = 5000, int shell_timeout_ms = 5000) {
@@ -190,18 +194,55 @@ struct AdbRecovery {
     return s;
   }
 
-  // Steps run in this order and all of them run when recovery starts:
+  // Console path first when a writable guest console is available. Host steps
+  // run only when the console path is unavailable or did not restore the link:
   // 1. adb -s <serial> reconnect offline
   // 2. adb kill-server, adb start-server, adb connect <serial> (under lock)
   // 3. check the host adb port and restart the daemon-owned forward if present
   static Report recover(const Adb& adb, const std::string& serial, const std::string& lock_path,
                         const LogFn& log, const std::function<bool()>& repair_owned_forward = {},
-                        int cmd_timeout_ms = 15000) {
+                        int cmd_timeout_ms = 15000,
+                        const std::function<bool()>& console_restart = {}) {
     Report rep;
     auto note = [&](const std::string& s) {
       if (log) log("adb-recover: " + s);
     };
+    auto restart_forward = [&](bool present) {
+      if (!present) {
+        note("step 3: daemon owns no port forward to restart");
+        return;
+      }
+      rep.forward_restarted = repair_owned_forward();
+      note("step 3 daemon port forward: " + std::string(rep.forward_restarted ? "restarted" : "failed"));
+    };
     note("starting recovery for " + serial);
+    if (console_restart) {
+      rep.console_attempted = true;
+      note("console path: restart guest adbd through the serial console");
+      rep.console_ok = console_restart();
+      if (rep.console_ok) {
+        note("console path: guest adbd restart done; waiting for host adb get-state=device");
+        sl::run({adb_bin(), "connect", serial}, 20000);
+        bool up = false;
+        for (int i = 1; i <= 4; ++i) {
+          if (healthy(adb, 5000, 5000)) { up = true; break; }
+          note("console verify " + std::to_string(i) + "/4: adb link is not healthy yet");
+          if (i < 4) usleep(1500 * 1000);
+        }
+        if (up) {
+          rep.ok = true;
+          rep.path = "console";
+          restart_forward((bool)repair_owned_forward);
+          note("recovery path=console result=healthy");
+          return rep;
+        }
+        note("console path did not restore the link; falling back to host path");
+      } else {
+        note("console path failed; falling back to host path");
+      }
+    } else {
+      note("console path unavailable; using host path");
+    }
     // Step 1: ask adb to reconnect the offline transport.
     note("step 1: adb -s " + serial + " reconnect offline");
     auto r1 = adb.run({"reconnect", "offline"}, cmd_timeout_ms);
@@ -227,12 +268,7 @@ struct AdbRecovery {
     note("step 3: host adb endpoint 127.0.0.1:" + std::to_string(port) + " " +
          (tcp_ok ? "reachable" : "not reachable") +
          " (QEMU hostfwd is not restarted; the guest VM stays running)");
-    if (repair_owned_forward) {
-      rep.forward_restarted = repair_owned_forward();
-      note("step 3 daemon port forward: " + std::string(rep.forward_restarted ? "restarted" : "failed"));
-    } else {
-      note("step 3: daemon owns no port forward to restart");
-    }
+    restart_forward((bool)repair_owned_forward);
     // Verify the restored link, with a short grace period for the new server.
     for (int i = 1; i <= 3; ++i) {
       if (healthy(adb, 5000, 5000)) {
@@ -242,7 +278,9 @@ struct AdbRecovery {
       note("verify " + std::to_string(i) + "/3: adb link is not healthy yet");
       if (i < 3) usleep(1500 * 1000);
     }
+    rep.path = "host";
     note(rep.ok ? "done: adb link is healthy" : "done: adb link is still unhealthy");
+    note(std::string("recovery path=host result=") + (rep.ok ? "healthy" : "unhealthy"));
     return rep;
   }
 };

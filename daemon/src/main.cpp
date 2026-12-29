@@ -418,6 +418,11 @@ struct Instance {
   int adb_recoveries = 0;
   int64_t adb_last_recovery_ms = 0;
   bool adb_last_recovery_ok = false;
+  std::string adb_last_recovery_path;
+  SerialConsole serial;
+  std::atomic<bool> serial_ready{false};
+  std::mutex serial_mu;
+  std::mutex adb_recover_mu;
   std::string state = "stopped";  // stopped|starting|booting|online|error
   std::string last_error;
   std::string boot_error;
@@ -476,7 +481,7 @@ struct Instance {
            {"serial", serial_name()}, {"boot_completed", boot_completed}, {"boot_ms", boot_ms},
            {"boot_error", boot_error},
            {"adb_recoveries", adb_recoveries}, {"adb_last_recovery_ms", adb_last_recovery_ms},
-           {"adb_last_recovery_ok", adb_last_recovery_ok},
+           {"adb_last_recovery_ok", adb_last_recovery_ok}, {"adb_last_recovery_path", adb_last_recovery_path},
            {"start_ms", start_ms}, {"pid", (int64_t)qemu_pid}, {"keymap", keymap},
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
            {"frame_seq", fseq}, {"input_events", (uint64_t)input_events},
@@ -503,9 +508,54 @@ struct Instance {
   }
 };
 
+static bool console_restart_adbd(Instance* I, const std::function<void(const std::string&)>& log) {
+  std::lock_guard<std::mutex> lk(I->serial_mu);
+  if (!I->serial_ready.load() || I->serial.fd < 0) {
+    log("adb-recover: console path unavailable: no writable guest console");
+    return false;
+  }
+  // The guest serial console is a root shell (console:/ #). Use a marker that
+  // is built by the shell, so the typed command echo cannot satisfy wait_for.
+  static std::atomic<int> seq{0};
+  const std::string base = "SLREC" + std::to_string(wall_ms()) + "_" +
+                           std::to_string(++seq);
+  const std::string begin = base + "BEGIN";
+  const std::string end = base + "END";
+  const std::string cmd =
+      "M=" + base +
+      "; echo ${M}BEGIN; setprop ctl.stop adbd; sleep 2; setprop ctl.start adbd; "
+      "sleep 2; echo SVC=$(getprop init.svc.adbd); "
+      "echo PS=$(ps -A 2>/dev/null | grep -c '[a]dbd'); echo ${M}END";
+  log("adb-recover: console path: stop then start adbd via guest console");
+  I->serial.drain(150);
+  I->serial.send_line(cmd);
+  std::string out;
+  const bool got_end = I->serial.wait_for(end, 25000, &out);
+  append_file(I->run_dir() + "/serial.log", out);
+  std::string section = out;
+  const size_t bp = out.find(begin);
+  if (bp != std::string::npos) section = out.substr(bp + begin.size());
+  auto read_value = [&](const std::string& key) {
+    const size_t p = section.find(key);
+    if (p == std::string::npos) return std::string();
+    const size_t s = p + key.size();
+    const size_t e = section.find_first_of("\r\n", s);
+    return trim(section.substr(s, e == std::string::npos ? std::string::npos : e - s));
+  };
+  const std::string svc = read_value("SVC=");
+  const std::string ps = read_value("PS=");
+  if (!got_end) log("adb-recover: console command timed out or guest console did not answer");
+  log("adb-recover: console output: init.svc.adbd=" + (svc.empty() ? "<none>" : svc) +
+      " ps_adbd=" + (ps.empty() ? "<none>" : ps));
+  const bool ok = got_end && svc == "running" && !ps.empty() && ps != "0";
+  if (!ok) log("adb-recover: console path: guest adbd did not restart");
+  return ok;
+}
+
 // Shared daemon-side adb recovery. The health timer and the app-install path
 // both call this, so they use one sequence, one lock, and one status counter.
 static bool adb_recover_instance(Instance* I, const std::string& reason) {
+  std::lock_guard<std::mutex> recover_lk(I->adb_recover_mu);
   const std::string lock = I->run_dir() + "/adb.lock";
   mkdirs(I->run_dir());
   auto log = [&](const std::string& s) {
@@ -526,12 +576,23 @@ static bool adb_recover_instance(Instance* I, const std::string& reason) {
       return fw.exit_code == 0 && !fw.timed_out;
     };
   }
-  AdbRecovery::Report rep = AdbRecovery::recover(I->adb, I->serial_name(), lock, log, repair);
+  bool use_console = false;
+  {
+    std::lock_guard<std::mutex> lk(I->mu);
+    use_console = I->boot_completed;
+  }
+  std::function<bool()> console_restart;
+  if (use_console && I->serial_ready.load()) {
+    console_restart = [&]() { return console_restart_adbd(I, log); };
+  }
+  AdbRecovery::Report rep = AdbRecovery::recover(I->adb, I->serial_name(), lock, log, repair,
+                                                 15000, console_restart);
   {
     std::lock_guard<std::mutex> lk(I->mu);
     ++I->adb_recoveries;
     I->adb_last_recovery_ms = wall_ms();
     I->adb_last_recovery_ok = rep.ok;
+    I->adb_last_recovery_path = rep.path;
   }
   if (rep.ok) I->adb_link_seen = true;
   return rep.ok;
@@ -715,6 +776,13 @@ static void boot_flow(Instance* I) {
   };
   std::string rd = I->run_dir();
   mkdirs(rd);
+  {
+    std::lock_guard<std::mutex> lk(I->serial_mu);
+    I->serial_ready = false;
+    I->serial.close_fd();
+    I->serial.path = rd + "/serial.sock";
+  }
+  SerialConsole& sc = I->serial;
   bool qemu_started = false;
   auto remaining_boot_ms = [&]() {
     return std::max<int64_t>(0, I->boot_deadline_ms - now_ms());
@@ -1024,9 +1092,8 @@ static void boot_flow(Instance* I) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->qemu_pid = (pid_t)atoi(pf.c_str());
   }
-  // Wait for the Android debug shell on the serial console.
-  SerialConsole sc;
-  sc.path = rd + "/serial.sock";
+  // Wait for the Android debug shell on the serial console. The connection is
+  // kept in the Instance so adb recovery can use the guest shell after boot.
   bool shell_ok = false;
   std::string serial_tail;
   const std::string serial_log = rd + "/serial.log";
@@ -1075,6 +1142,7 @@ static void boot_flow(Instance* I) {
              " min; continuing to the adb wait (last output: " +
              std::to_string(serial_tail.size()) + " bytes in " + serial_log + ")");
   }
+  I->serial_ready = shell_ok;
   if (!I->running) return;
   auto qemu_alive = [&]() { return proc_alive(I->qemu_pid); };
   // Mark the boot failed and stop the VM so a failed attempt leaves nothing running.
@@ -2280,6 +2348,11 @@ static void stop_instance(Instance* I) {
     kill(I->qemu_pid, SIGKILL);
   }
   if (!I->adb.serial.empty()) I->adb.disconnect(I->adb.serial);
+  {
+    std::lock_guard<std::mutex> lk(I->serial_mu);
+    I->serial_ready = false;
+    I->serial.close_fd();
+  }
   std::lock_guard<std::mutex> lk(I->mu);
   I->qemu_pid = 0;
   I->state = "stopped";
@@ -2338,6 +2411,7 @@ static bool start_instance(Instance* I) {
     I->adb_recoveries = 0;
     I->adb_last_recovery_ms = 0;
     I->adb_last_recovery_ok = false;
+    I->adb_last_recovery_path.clear();
     I->adb_link_seen = false;
   }
   I->stopping = false;
@@ -3221,15 +3295,18 @@ int main(int argc, char** argv) {
     int count = 0;
     int64_t last_ms = 0;
     bool last_ok = false;
+    std::string last_path;
     {
       std::lock_guard<std::mutex> lk(I->mu);
       count = I->adb_recoveries;
       last_ms = I->adb_last_recovery_ms;
       last_ok = I->adb_last_recovery_ok;
+      last_path = I->adb_last_recovery_path;
     }
     return from_json(json{{"ok", ok}, {"adb_recoveries", count},
                           {"adb_last_recovery_ms", last_ms},
-                          {"adb_last_recovery_ok", last_ok}});
+                          {"adb_last_recovery_ok", last_ok},
+                          {"adb_last_recovery_path", last_path}});
   });
 
   srv.route("POST", "/api/instances/:id/install", [&](const HttpReq& req) {
