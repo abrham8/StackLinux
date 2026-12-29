@@ -16,7 +16,7 @@ Every release here is a beta. Download the newest beta tarball from the
   Houdini loaded (`libhoudini.so`, `libtcb.so`). The guest reports
   `abilist64=x86_64,arm64-v8a`.
 
-## Unreleased
+## v0.1.12-beta
 
 - Added: a VNC frame source for the software display path, so frame capture no
   longer holds the QEMU main loop. QEMU now starts with a loopback VNC server
