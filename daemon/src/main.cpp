@@ -957,7 +957,11 @@ static void boot_flow(Instance* I) {
     std::string line;
     while (std::getline(f, line)) {
       if (line.rfind("vendor_id", 0) == 0) {
-        if (line.find("GenuineIntel") == std::string::npos) host_cpu = cpu_model;
+        // Under KVM a named model still reports the host's CPUID vendor, so
+        // on an AMD host the guest says AuthenticAMD and Houdini refuses to
+        // start (Initialize library ... failed 0x00010002, run 125). Ask QEMU
+        // for the Intel vendor string too.
+        if (line.find("GenuineIntel") == std::string::npos) host_cpu = cpu_model + ",vendor=GenuineIntel";
         break;
       }
     }
