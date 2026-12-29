@@ -58,6 +58,9 @@ jobs:
       - name: Decoder limit dry run
         run: bash scripts/test-decoder-limit.sh --dry-run
 
+      - name: adb recovery test
+        run: bash scripts/test-adb-recover.sh
+
       - name: Log rotation dry run
         run: bash scripts/test-log-rotate.sh --dry-run
 

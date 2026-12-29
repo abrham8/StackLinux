@@ -75,6 +75,18 @@ on:
       frame_source:
         description: Display frame source (empty = default, vnc, screendump, adb)
         default: ""
+      disable_input:
+        description: Disable the scrcpy input channel (1 = off, for adb diagnosis)
+        default: ""
+      post_boot_probe_minutes:
+        description: Minutes to probe the guest and its adb link after boot, before any app work (0 or empty = skip)
+        default: "0"
+      post_boot_quiet_minutes:
+        description: Minutes to leave the guest alone, with no adb traffic at all, before the settle probe starts (0 or empty = no quiet window)
+        default: "0"
+      post_boot_probe_interval:
+        description: Seconds to wait between settle probe ticks (default 60)
+        default: "60"
 
 jobs:
   boot:
@@ -270,6 +282,191 @@ jobs:
           curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance-input.json || true
           cat logs/instance-input.json || true
 
+      # Optional: watch the guest and its adb link for a while with no app work,
+      # to show whether the link dies on its own or only when an install runs.
+      # A diagnosis only: its failure is kept in the logs and the run goes on.
+      - name: Guest settle probe (optional)
+        if: inputs.post_boot_probe_minutes != '' && inputs.post_boot_probe_minutes != '0'
+        timeout-minutes: 45
+        continue-on-error: true
+        run: |
+          set -u
+          export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
+          MINUTES="${{ inputs.post_boot_probe_minutes }}"
+          QUIET="${{ inputs.post_boot_quiet_minutes }}"
+          INTERVAL="${{ inputs.post_boot_probe_interval }}"
+          case "$INTERVAL" in ''|*[!0-9]*) INTERVAL=60 ;; esac
+          PORT="$(python3 -c 'import json; print(json.load(open("logs/instance-input.json"))["instance"]["adb_port"])' 2>/dev/null || echo 15557)"
+          SERIAL="127.0.0.1:$PORT"
+          # A quiet window runs no adb command at all, so the probe can tell a
+          # guest that hangs on its own post-boot work from one that only hangs
+          # because the probe keeps talking to adbd.
+          case "$QUIET" in
+            ''|0) ;;
+            *[!0-9]*) echo "ignoring quiet minutes: $QUIET" ;;
+            *) echo "quiet $QUIET min from $(date -u +%H:%M:%S): no adb traffic until then"
+               for i in $(seq 1 "$QUIET"); do
+                 QCPU="$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true)"
+                 echo "quiet tick=$i $(date -u +%H:%M:%S) qemu_cpu=${QCPU:-?}"
+                 sleep 60
+               done ;;
+          esac
+          echo "probe $MINUTES min on $SERIAL every ${INTERVAL}s from $(date -u +%H:%M:%S)"
+          # The guest console text is the one thing that says why a guest stops
+          # answering. It is a file on the runner, so print what matters to the
+          # step output: the size every tick, and the tail at the drop.
+          CONSOLE="data/instances/beta/serial-console.log"
+          DUMPED=0
+          # The console carries base64 setup traffic, so a crash line hides in it.
+          # Count guest starts and grep the crash markers before the raw tail.
+          CONSOLE_BASE=0
+          dump_console() {
+            local boots size
+            boots="$(grep -a -c 'Linux version' "$CONSOLE" 2>/dev/null || true)"
+            size="$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
+            echo "guest console boots=${boots:-0} bytes=$size base=$CONSOLE_BASE (one Linux version line per kernel start)"
+            grep -a -i -E 'kernel panic|call trace|rebooting|reboot:|soft lockup|watchdog|BUG:|restarting system|emulator: reset' "$CONSOLE" 2>/dev/null | tail -30 | cut -c1-300 || true
+            # Where each kernel start and each initrd start sits in the file. A
+            # new offset below base+size means the guest started again after the
+            # probe began, which a bare count can hide in one long line.
+            echo "guest console 'Linux version' offsets:"
+            grep -a -b -o 'Linux version' "$CONSOLE" 2>/dev/null | cut -d: -f1 | tail -6 | tr '\n' ' ' || true
+            echo
+            echo "guest console 'Detecting Android-x86' offsets:"
+            grep -a -b -o 'Detecting Android-x86' "$CONSOLE" 2>/dev/null | cut -d: -f1 | tail -6 | tr '\n' ' ' || true
+            echo
+            # The text the guest printed after the probe started is the part that
+            # says why it stopped. The boot text before base is noise now.
+            if [ "$size" -gt "$CONSOLE_BASE" ]; then
+              echo "guest console text since byte $CONSOLE_BASE (cut to 4000 bytes):"
+              tail -c +$((CONSOLE_BASE + 1)) "$CONSOLE" 2>/dev/null | head -c 4000 | tr -d '\r' || true
+              echo
+            fi
+            echo "guest console tail (last 2000 bytes):"
+            tail -c 2000 "$CONSOLE" 2>/dev/null || echo "(no console log)"
+          }
+          # Run 100 showed no guest restart: one boot line, no panic, no reboot,
+          # while qemu keeps burning CPU. So the guest may be alive with only
+          # adbd dead, or it may be wedged. The serial socket is the second way
+          # in: type a command into the guest console and look for its answer.
+          console_cmd() {
+            # Run 102 proved this probe cannot answer: the daemon is the QEMU
+            # serial client and drains the console into serial-console.log, so a
+            # second connection gets no echo at all. A silent reply therefore
+            # says nothing about the guest. Keep it as a weak signal only.
+            local sock="data/instances/beta/serial.sock" marker reply seen answer
+            marker="sl$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+            if [ ! -S "$sock" ]; then
+              echo "console cmd: no socket at $sock"
+              return 0
+            fi
+            reply="$(python3 - "$sock" "$marker" <<'PY' || true
+          import socket, sys, time
+          sock, marker = sys.argv[1], sys.argv[2]
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          s.settimeout(2)
+          out = b""
+          try:
+              s.connect(sock)
+              s.sendall(("\n\necho %s; getprop sys.boot_completed; "
+               "uptime; dmesg | tail -5\n" % marker).encode())
+              end = time.time() + 8
+              while time.time() < end:
+                  try:
+                      d = s.recv(65536)
+                  except socket.timeout:
+                      continue
+                  if not d:
+                      break
+                  out += d
+          except Exception as exc:
+              sys.stderr.write("console cmd error: %s\n" % exc)
+          sys.stdout.write(out.decode("utf-8", "replace"))
+          PY
+          )"
+            seen="$(printf '%s' "$reply" | grep -a -o "$marker" | wc -l | tr -d ' ')"
+            # A live shell also prints the marker on its own line (the echo output),
+            # even when the guest does not echo the typed command line.
+            answer="$(printf '%s' "$reply" | tr -d '\r' | grep -a -c "^[[:space:]]*${marker}[[:space:]]*$" || true)"
+            echo "console cmd marker=$marker seen=${seen:-0} answer_line=${answer:-0} in the socket reply"
+            if [ "${answer:-0}" -ge 1 ] || [ "${seen:-0}" -ge 2 ]; then
+              echo "console alive: the guest shell still answers on the serial console"
+            elif [ "${seen:-0}" -eq 0 ]; then
+              echo "console inconclusive: the daemon holds the console, so no echo is expected"
+            else
+              echo "console silent: the guest did not answer the typed command"
+            fi
+            printf '%s' "$reply" | tail -c 1200 | tr -d '\r'
+            echo
+            if [ "$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)" -gt 0 ]; then
+              echo "console log tail from the daemon side:"
+              tail -c 400 "$CONSOLE" 2>/dev/null | tr -d '\r' || true
+              echo
+            fi
+          }
+          END=$(( $(date +%s) + MINUTES * 60 ))
+          TICK=0
+          while [ "$(date +%s)" -lt "$END" ]; do
+            STATE="$(timeout 20 adb -s "$SERIAL" get-state 2>&1 | tr -d '\r' | tail -1)"
+            SHELL="$(timeout 60 adb -s "$SERIAL" shell 'echo ok; cat /proc/loadavg; ps -A | grep -c dex2oat' 2>&1 | tr -d '\r' | tr '\n' ' ')"
+            QCPU="$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true)"
+            CBYTES="$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
+            if [ "$TICK" -eq 0 ]; then CONSOLE_BASE="$CBYTES"; fi
+            RECOVERY="$(curl -fsS -m 5 http://127.0.0.1:19400/api/instances/beta 2>/dev/null | python3 -c 'import json,sys; i=json.load(sys.stdin).get("instance",{}); print("adb_recoveries=%s adb_last_recovery_ok=%s adb_last_recovery_ms=%s" % (i.get("adb_recoveries",0), str(i.get("adb_last_recovery_ok",False)).lower(), i.get("adb_last_recovery_ms",0)))' 2>/dev/null || true)"
+            echo "probe tick=$TICK $(date -u +%H:%M:%S) state=${STATE:-none} qemu_cpu=${QCPU:-?} console_bytes=$CBYTES shell=${SHELL:-<none>} ${RECOVERY:-}"
+            # Does the link come back on its own once the guest storm ends? Ask
+            # adb to reconnect and look again, so a self-recovering drop is not
+            # mistaken for a dead guest.
+            if [ "${STATE:-none}" != device ]; then
+              timeout 30 adb -s "$SERIAL" reconnect offline >/dev/null 2>&1 || true
+              sleep 5
+              STATE2="$(timeout 20 adb -s "$SERIAL" get-state 2>&1 | tr -d '\r' | tail -1)"
+              SHELL2="$(timeout 30 adb -s "$SERIAL" shell 'echo ok; cat /proc/loadavg' 2>&1 | tr -d '\r' | tr '\n' ' ')"
+              echo "probe reconnect tick=$TICK $(date -u +%H:%M:%S) state=${STATE2:-none} shell=${SHELL2:-<none>} ${RECOVERY:-}"
+            fi
+            if [ "$DUMPED" = 0 ] && [ "${STATE:-none}" != device ] && [ "$TICK" -gt 0 ]; then
+              DUMPED=1
+              echo "--- guest console at the drop ($CONSOLE) ---"
+              dump_console
+              echo "--- end of guest console ---"
+              # Is the guest listening on the adb port at all, and does its own
+              # console still take a command? Both say whether the fault is adbd
+              # or the whole guest.
+              echo "host adb port listeners on $SERIAL: $(ss -ltn 2>/dev/null | grep -c "${SERIAL##*:}" || true)"
+              echo "--- qemu guest state at the drop ---"
+              python3 scripts/qmp-status.py --home data --instance beta || true
+              echo "--- end of qemu guest state ---"
+              echo "--- console command at the drop ---"
+              console_cmd
+              echo "--- end of console command ---"
+            fi
+            if [ $((TICK % 5)) -eq 0 ] && [ -S data/instances/beta/qmp.sock ]; then
+              N=$((TICK / 5 + 1))
+              if python3 scripts/qmp-screendump.py --home data --instance beta \
+                   "logs/probe-screen-${N}.ppm" >/dev/null 2>&1; then
+                convert "logs/probe-screen-${N}.ppm" "logs/probe-screen-${N}.png" 2>/dev/null || true
+                rm -f "logs/probe-screen-${N}.ppm"
+                echo "probe screen saved: logs/probe-screen-${N}.png"
+              fi
+            fi
+            if [ "$TICK" -eq 0 ] || [ $((TICK % 10)) -eq 0 ]; then
+              timeout 40 adb -s "$SERIAL" shell 'top -b -n 1 -q -o %cpu,args' 2>/dev/null | head -12 \
+                | tee "logs/probe-top-${TICK}.txt" || true
+              timeout 40 adb -s "$SERIAL" shell 'logcat -d -t 40' 2>/dev/null \
+                | tee "logs/probe-logcat-${TICK}.txt" || true
+            fi
+            TICK=$((TICK + 1))
+            sleep "$INTERVAL"
+          done
+          echo "--- guest console at the end of the probe ---"
+          dump_console
+          echo "--- end of guest console ---"
+          echo "--- qemu guest state at the end of the probe ---"
+          python3 scripts/qmp-status.py --home data --instance beta || true
+          echo "--- end of qemu guest state ---"
+          echo "--- console command at the end of the probe ---"
+          console_cmd
+          echo "--- end of console command ---"
       # Optional: check or install the ARM translation layer (libndk) on this
       # guest. It needs Android API 30 or newer, so it only makes sense with the
       # Android 11 image. The installer exits 3 on an older guest; that is a
