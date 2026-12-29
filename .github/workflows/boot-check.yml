@@ -54,11 +54,8 @@ on:
       mem_mb:
         description: Guest memory in MB (empty = 3072)
         default: ""
-      width:
-        description: Guest screen width in pixels (empty = 1024)
-        default: ""
-      height:
-        description: Guest screen height in pixels (empty = 768)
+      screen:
+        description: Guest screen size as WIDTHxHEIGHT (empty = 1024x768)
         default: ""
       skip_net_helper:
         description: Skip the console network helper (1 = let the guest image set its own network up)
@@ -81,9 +78,6 @@ on:
       post_boot_quiet_minutes:
         description: Minutes to leave the guest alone, with no adb traffic at all, before the settle probe starts (0 or empty = no quiet window)
         default: "0"
-      post_boot_probe_interval:
-        description: Seconds to wait between settle probe ticks (default 60)
-        default: "60"
 
 jobs:
   boot:
@@ -179,8 +173,7 @@ jobs:
           EXTRA_APPEND: ${{ inputs.extra_append }}
           CPUS: ${{ inputs.cpus }}
           MEM_MB: ${{ inputs.mem_mb }}
-          WIDTH: ${{ inputs.width }}
-          HEIGHT: ${{ inputs.height }}
+          SCREEN: ${{ inputs.screen }}
           SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
           SL_DUMP_FPS: ${{ inputs.dump_fps }}
           SL_FRAME_SOURCE: ${{ inputs.frame_source }}
@@ -209,6 +202,11 @@ jobs:
           # Prove the image side network bootstrap when this is 1: the daemon then
           # does not configure the guest network through the console.
           if [ "${SKIP_NET_HELPER:-}" = "1" ]; then export SL_SKIP_NET_HELPER=1; fi
+          # Optional guest screen size, WIDTHxHEIGHT. The default stays 1024x768.
+          SCREEN_W="$(printf '%s' "${SCREEN:-}" | cut -dx -f1)"
+          SCREEN_H="$(printf '%s' "${SCREEN:-}" | cut -dx -f2)"
+          case "$SCREEN_W" in ''|*[!0-9]*) SCREEN_W=1024 ;; esac
+          case "$SCREEN_H" in ''|*[!0-9]*) SCREEN_H=768 ;; esac
           # bin/stacklinuxd is a shell wrapper. The git copy may have lost its
           # executable bit, so start it through bash.
           (STACKLINUXD_BIN="$PWD/build/stacklinuxd" nohup bash bin/stacklinuxd --port 19400 --home "$SL_HOME" >> logs/daemon.out 2>&1 &)
@@ -223,7 +221,7 @@ jobs:
           fi
 
           curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
-            -d "{\"id\":\"beta\",\"name\":\"Cloud beta\",\"cpus\":${CPUS:-2},\"mem_mb\":${MEM_MB:-3072},\"width\":${WIDTH:-1024},\"height\":${HEIGHT:-768},\"renderer\":\"software\"}" \
+            -d "{\"id\":\"beta\",\"name\":\"Cloud beta\",\"cpus\":${CPUS:-2},\"mem_mb\":${MEM_MB:-3072},\"width\":$SCREEN_W,\"height\":$SCREEN_H,\"renderer\":\"software\"}" \
             http://127.0.0.1:19400/api/instances || true
           curl -fsS -m 10 -X POST http://127.0.0.1:19400/api/instances/beta/start
           echo
@@ -303,7 +301,7 @@ jobs:
           export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
           MINUTES="${{ inputs.post_boot_probe_minutes }}"
           QUIET="${{ inputs.post_boot_quiet_minutes }}"
-          INTERVAL="${{ inputs.post_boot_probe_interval }}"
+          INTERVAL="60"
           case "$INTERVAL" in ''|*[!0-9]*) INTERVAL=60 ;; esac
           PORT="$(python3 -c 'import json; print(json.load(open("logs/instance-input.json"))["instance"]["adb_port"])' 2>/dev/null || echo 15557)"
           SERIAL="127.0.0.1:$PORT"
