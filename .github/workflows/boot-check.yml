@@ -229,6 +229,14 @@ jobs:
             echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true)"
             if [ "$STATE" = online ]; then break; fi
             if [ "$STATE" = error ]; then echo "$BODY"; break; fi
+            # A guest that sits in "starting" with qemu alive but idle showed up
+            # in run 119 (0 % CPU for 20 min) and could not be explained from
+            # the step output. Print what the daemon and the process say.
+            if [ "$STATE" = starting ] && [ "$TICKS" -ge 9 ] && [ $((TICKS % 6)) -eq 0 ]; then
+              echo "--- stuck in starting for $((TICKS * 10)) s, diagnostics:"
+              ps -o pid,stat,%cpu,etime,cmd -C qemu-system-x86_64 2>/dev/null || echo "no qemu process"
+              tail -15 logs/daemon.out 2>/dev/null || true
+            fi
             # A guest that prints nothing on the serial console still draws its
             # screen. Save a picture every two minutes to see how far it got.
             if [ $((TICKS % 12)) -eq 0 ] && [ -S data/instances/beta/qmp.sock ]; then
@@ -249,6 +257,10 @@ jobs:
           echo
           if [ "$STATE" != online ]; then
             echo "Android did not reach the online state within ${BOOT_MINUTES:-75} minutes."
+            echo "--- qemu processes:"
+            ps -o pid,stat,%cpu,etime,cmd -C qemu-system-x86_64 2>/dev/null || echo "no qemu process"
+            echo "--- daemon log tail:"
+            tail -40 logs/daemon.out 2>/dev/null || true
             exit 1
           fi
 
