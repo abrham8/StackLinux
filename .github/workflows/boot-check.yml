@@ -54,6 +54,12 @@ on:
       mem_mb:
         description: Guest memory in MB (empty = 3072)
         default: ""
+      width:
+        description: Guest screen width in pixels (empty = 1024)
+        default: ""
+      height:
+        description: Guest screen height in pixels (empty = 768)
+        default: ""
       skip_net_helper:
         description: Skip the console network helper (1 = let the guest image set its own network up)
         default: ""
@@ -173,6 +179,8 @@ jobs:
           EXTRA_APPEND: ${{ inputs.extra_append }}
           CPUS: ${{ inputs.cpus }}
           MEM_MB: ${{ inputs.mem_mb }}
+          WIDTH: ${{ inputs.width }}
+          HEIGHT: ${{ inputs.height }}
           SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
           SL_DUMP_FPS: ${{ inputs.dump_fps }}
           SL_FRAME_SOURCE: ${{ inputs.frame_source }}
@@ -215,7 +223,7 @@ jobs:
           fi
 
           curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
-            -d "{\"id\":\"beta\",\"name\":\"Cloud beta\",\"cpus\":${CPUS:-2},\"mem_mb\":${MEM_MB:-3072},\"width\":1024,\"height\":768,\"renderer\":\"software\"}" \
+            -d "{\"id\":\"beta\",\"name\":\"Cloud beta\",\"cpus\":${CPUS:-2},\"mem_mb\":${MEM_MB:-3072},\"width\":${WIDTH:-1024},\"height\":${HEIGHT:-768},\"renderer\":\"software\"}" \
             http://127.0.0.1:19400/api/instances || true
           curl -fsS -m 10 -X POST http://127.0.0.1:19400/api/instances/beta/start
           echo
