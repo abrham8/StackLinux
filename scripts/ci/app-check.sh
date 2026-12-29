@@ -179,6 +179,22 @@ if [ "$PRE_LAUNCH_STATE" != "device" ]; then
 fi
 COMP="$(adb -s "$SERIAL" shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tr -d '\r' | tail -1)"
 echo "launcher component: $COMP" | tee logs/app-launch.txt
+# The pid of the app, or an empty string. Termux installed as an arm64-v8a
+# APK runs through Houdini, and in run 121 `pidof` and `ps -A` both returned
+# nothing while the process was up and drawing, so ask the activity manager
+# as a last resort.
+app_pid() {
+  local p
+  p="$(adb -s "$SERIAL" shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
+  if [ -z "$p" ]; then
+    p="$(adb -s "$SERIAL" shell ps -A -o PID,NAME 2>/dev/null | tr -d '\r' | awk -v pkg="$PKG" '$2 == pkg { print $1; exit }')"
+  fi
+  if [ -z "$p" ]; then
+    p="$(adb -s "$SERIAL" shell dumpsys activity processes 2>/dev/null | tr -d '\r' | grep -o "[0-9][0-9]*:$PKG/" | head -1 | cut -d: -f1)"
+  fi
+  printf '%s' "$p"
+}
+
 : > logs/app-pid.txt
 for try in 1 2; do
   echo "launch try $try" | tee -a logs/app-launch.txt
@@ -193,10 +209,7 @@ for try in 1 2; do
   PID=""
   for i in $(seq 1 12); do
     sleep 5
-    PID="$(adb -s "$SERIAL" shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
-    if [ -z "$PID" ]; then
-      PID="$(adb -s "$SERIAL" shell "ps -A 2>/dev/null | grep ' $PKG\$' | awk '{print \$2; exit}'" 2>/dev/null | tr -d '\r')"
-    fi
+    PID="$(app_pid)"
     echo "pid poll $i: ${PID:-none}" | tee -a logs/app-launch.txt
     if [ -n "$PID" ]; then break; fi
   done
@@ -214,7 +227,7 @@ cat logs/app-abi.txt || true
 if [ -s logs/app-pid.txt ]; then
   for i in 1 2 3 4; do
     sleep 3
-    NOW="$(adb -s "$SERIAL" shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
+    NOW="$(app_pid)"
     echo "alive check $i: ${NOW:-none}" | tee -a logs/app-launch.txt
     if [ -z "$NOW" ]; then break; fi
   done
