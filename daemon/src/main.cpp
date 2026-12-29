@@ -959,10 +959,23 @@ static void boot_flow(Instance* I) {
                        std::string(renderer == "software" ? "vga=789 " : "vga=788 ") +
                        guest_size;
   // Extra guest kernel parameters for a diagnosis run: SL_EXTRA_APPEND="loglevel=8".
+  // A console= in the extra parameters replaces the two built-in console settings.
+  // Linux sends its output to every console it has, so adding a console= cannot
+  // silence ttyS0: only removing it can. A run then gets a guest that is silent on
+  // the serial port on purpose, which is how the boot wedge check is tested.
   if (const char* extra = getenv("SL_EXTRA_APPEND")) {
     if (*extra) {
+      std::string e = extra;
+      if (e.find("console=") != std::string::npos) {
+        const std::string boot_console = "androidboot.console=ttyS0 ";
+        const std::string plain_console = "console=ttyS0 ";
+        for (size_t p; (p = append.find(boot_console)) != std::string::npos;)
+          append.erase(p, boot_console.size());
+        for (size_t p; (p = append.find(plain_console)) != std::string::npos;)
+          append.erase(p, plain_console.size());
+      }
       append += " ";
-      append += extra;
+      append += e;
       logmsg(std::string("[") + I->id + "] extra kernel parameters: " + extra);
     }
   }
