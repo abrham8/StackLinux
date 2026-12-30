@@ -1096,8 +1096,16 @@ static void boot_flow(Instance* I) {
   // guest says AuthenticAMD and Houdini refuses to start (run 125). The Intel
   // vendor override fixes that. The retry after a stalled boot drops it again,
   // because an Intel-only path on an AMD host is one suspected cause of a stall.
-  const std::string host_cpu = sl::select_guest_cpu(kvm, host_is_intel, cpu_model,
-                                                   I->plain_host_cpu);
+  std::string host_cpu = sl::select_guest_cpu(kvm, host_is_intel, cpu_model,
+                                             I->plain_host_cpu);
+  // A test run can pin the guest CPU, so the named Intel model on an AMD host
+  // can be compared with the plain host CPU in one pair of runs (SL_GUEST_CPU).
+  if (const char* forced = getenv("SL_GUEST_CPU"); forced && *forced) {
+    const std::string want = forced;
+    if (want == "host" || want == "plain") host_cpu = "host";
+    else if (want == "model") host_cpu = cpu_model;
+    else host_cpu = want;
+  }
   logmsg("[" + I->id + "] guest cpu: " + (kvm ? host_cpu : cpu_model));
   if (kvm) { argv.insert(argv.end(), {"-accel", "kvm", "-cpu", host_cpu}); }
   else { argv.insert(argv.end(), {"-accel", "tcg,thread=multi", "-cpu", cpu_model}); }
