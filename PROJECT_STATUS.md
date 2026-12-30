@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Where things stand now (2026-12-30)
 
-- Newest release: v0.1.16-beta, with a tarball and an AppImage on the
+- Newest release: v0.1.17-beta, with a tarball and an AppImage on the
   [releases page](https://github.com/abrham8/StackLinux/releases). See
   `CHANGELOG.md` for what each beta added or fixed.
 - Boot: the boot check reaches `state=online` in about 25 s on an Intel cloud
@@ -23,6 +23,8 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
   Roblox APK installs, launches and draws its first screen in about 2 s (run
   129). `scripts/check-arm64.sh` checks a running guest for arm64 support, and
   the README section "ARM-only games (Roblox and others)" has the setup steps.
+  The check passed on a real guest in boot check 192: OK for the ABI list, the
+  native bridge, the Houdini files and both binfmt entries, exit code 0.
 - Boot test: the workflow starts with a preflight step that stops in seconds on
   a runner without a writable `/dev/kvm` or without an Intel CPU, and a failed
   run retries once on a fresh runner. The guest frame rate probe is a normal
