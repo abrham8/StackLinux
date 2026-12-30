@@ -260,20 +260,41 @@ on property:sys.boot_completed=1
     start stacklinux-net
 SLNET_RC
     ADDED_NET=0
-    if debugfs -R "stat /system/etc" data/iso-build/system.img 2>&1 | grep -q "Type: directory"; then
-      debugfs -w -R "rm /system/etc/stacklinux-net.sh" data/iso-build/system.img >/dev/null 2>&1
-      debugfs -w -R "write data/iso-build/stacklinux-net.sh /system/etc/stacklinux-net.sh" data/iso-build/system.img >/dev/null 2>&1
-      debugfs -w -R "sif /system/etc/stacklinux-net.sh mode 0100755" data/iso-build/system.img >/dev/null 2>&1
-      if debugfs -R "stat /system/etc/init" data/iso-build/system.img 2>&1 | grep -q "Type: directory"; then
-        debugfs -w -R "rm /system/etc/init/stacklinux-net.rc" data/iso-build/system.img >/dev/null 2>&1
-        debugfs -w -R "write data/iso-build/stacklinux-net.rc /system/etc/init/stacklinux-net.rc" data/iso-build/system.img >/dev/null 2>&1
-        ADDED_NET=1
+    # The image root is the system partition, so the guest sees /etc and
+    # /etc/init for these paths. Android-x86 puts them at the image root (its
+    # build.prop sits at /build.prop, not /system/build.prop), while some images
+    # keep a /system directory. Pick whichever one this image has, otherwise the
+    # guest never gets the network service and adb stays dark (run 151).
+    SYSROOT=""
+    if debugfs -R "stat /etc" data/iso-build/system.img 2>&1 | grep -q "Type: directory"; then
+      SYSROOT=""
+    elif debugfs -R "stat /system/etc" data/iso-build/system.img 2>&1 | grep -q "Type: directory"; then
+      SYSROOT="/system"
+    else
+      SYSROOT="unset"
+    fi
+    if [ "$SYSROOT" != "unset" ]; then
+      debugfs -w -R "rm $SYSROOT/etc/stacklinux-net.sh" data/iso-build/system.img >/dev/null 2>&1
+      debugfs -w -R "write data/iso-build/stacklinux-net.sh $SYSROOT/etc/stacklinux-net.sh" data/iso-build/system.img >/dev/null 2>&1
+      debugfs -w -R "sif $SYSROOT/etc/stacklinux-net.sh mode 0100755" data/iso-build/system.img >/dev/null 2>&1
+      if debugfs -R "stat $SYSROOT/etc/init" data/iso-build/system.img 2>&1 | grep -q "Type: directory"; then
+        debugfs -w -R "rm $SYSROOT/etc/init/stacklinux-net.rc" data/iso-build/system.img >/dev/null 2>&1
+        debugfs -w -R "write data/iso-build/stacklinux-net.rc $SYSROOT/etc/init/stacklinux-net.rc" data/iso-build/system.img >/dev/null 2>&1
+        # Verify from the image itself, so a silent debugfs failure cannot pass.
+        if debugfs -R "stat $SYSROOT/etc/init/stacklinux-net.rc" data/iso-build/system.img 2>&1 | grep -q "Type: regular" \
+           && debugfs -R "stat $SYSROOT/etc/stacklinux-net.sh" data/iso-build/system.img 2>&1 | grep -q "Type: regular"; then
+          ADDED_NET=1
+          echo "Guest network bootstrap written to the image at $SYSROOT/etc"
+        fi
       fi
     fi
+    if [ "$SYSROOT" = "unset" ]; then
+      echo "WARNING: the image has neither /etc nor /system/etc at its root."
+    fi
     if [ "$ADDED_NET" = "1" ]; then
-      echo "Added the guest network bootstrap to /system/etc (script and init service)"
+      echo "Added the guest network bootstrap (script and init service) to the image"
     else
-      echo "WARNING: could not add the guest network bootstrap; the guest network will need the console helper."
+      echo "WARNING: could not add the guest network bootstrap; adb over TCP may not come up."
     fi
     rm -f data/iso-build/stacklinux-net.sh data/iso-build/stacklinux-net.rc
     # ARM translation (Intel Houdini). Off by default because it adds about 110
