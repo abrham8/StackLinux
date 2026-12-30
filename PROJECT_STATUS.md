@@ -1,11 +1,36 @@
 # Project StackLinux — Status
 
-Last update: 2026-12-27
+Last update: 2026-12-30
 
 ## Goal
 Native Linux desktop Android gaming emulator and app player ("Project StackLinux"),
 replicating the core of BlueStacks: Android x86_64 VM backend, ARM translation,
 low-latency display, keymapping + overlay, and a launcher hub GUI.
+
+## Where things stand now (2026-12-30)
+
+- Newest release: v0.1.15-beta, with a tarball and an AppImage on the
+  [releases page](https://github.com/abrham8/StackLinux/releases). See
+  `CHANGELOG.md` for what each beta added or fixed.
+- Boot: the boot check reaches `state=online` in about 25 s on an Intel cloud
+  runner. Good runs since run 169: 24.9 s to 25.5 s.
+- Speed: no 15 fps limit in the guest or in the host copy path. With a moving
+  screen the guest draws 50 to 56 fps and the host copies 39 to 56 fps. The old
+  ~15 fps numbers came from a nearly still screen, which sends no new frames.
+  Measure with `gfxinfo` frame counts and the daemon frame counter, not with
+  `SurfaceFlinger --latency`.
+- ARM apps: arm64-v8a apps run in the QEMU backend through Houdini. The arm64
+  Roblox APK installs, launches and draws its first screen in about 2 s (run
+  129).
+- Boot test: the workflow starts with a preflight step that stops in seconds on
+  a runner without a writable `/dev/kvm` or without an Intel CPU, and a failed
+  run retries once on a fresh runner. The guest frame rate probe is a normal
+  step of the test.
+- Issues 44 (Houdini boot hang) and 45 (adb offline after boot) are fixed and
+  closed. Issue #31 (beta tarballs) is the only open issue.
+- Before a release: `make -C daemon`, `bash scripts/smoke-test.sh` (37 PASS),
+  and `bash scripts/check-release.sh`.
+- The sections below are history from 2026-12-27 and earlier.
 
 ## Latest cloud test (2026-12-27)
 
@@ -262,9 +287,12 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
 
 ## Next steps
 
-1. Detect QEMU exit in the daemon watchdog and set state `error`/`stopped`.
-2. Try scrcpy video stream (`video=true`) for real display FPS on hosts with KVM.
-3. Phase 3 overlay editor, Phase 4 launcher hub, Phase 5 benchmarks + AppImage.
+1. The boot test stops on AMD runners at the preflight step. Decide if those
+   runners may run it, or keep the Intel-only rule.
+2. Launcher: let the user pick the game window size, with a default size.
+3. More real-game coverage for the arm64 path (Roblox and other ARM-only
+   games).
+4. Farm mode (many instances) only after the beta is stable.
 
 ## Run 49 (2026-12-27)
 
