@@ -118,6 +118,31 @@ jobs:
             exit 1
           fi
           echo "preflight: host CPU is Intel; boot check can run"
+          # Record how fast this host is before the guest exists. A slow host
+          # boots the guest late or not at all (run 180 was a Xeon 6975P), so a
+          # number here makes a late boot easy to explain afterwards. It only
+          # warns: the boot step still gets its full budget.
+          SPEED="$(python3 - <<'PY'
+          import time
+          n = 3000000
+          t = time.perf_counter()
+          s = 0
+          for i in range(n):
+              s += i * i % 7
+          print(f"{(time.perf_counter() - t) * 1e9 / n:.1f}")
+          PY
+          )"
+          echo "preflight: host speed ${SPEED} ns/iter"
+          if [ "${SPEED%%.*}" -gt 200 ] 2>/dev/null; then
+            echo "preflight warning: this host is slow (200+ ns/iter); the guest may boot late or time out"
+          fi
+          {
+            echo "### Boot check preflight"
+            echo ""
+            echo "- host CPU: ${VENDOR:-unknown} ${MODEL:-unknown}"
+            echo "- nproc: $(nproc)"
+            echo "- host speed: ${SPEED} ns/iter"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install host packages
         run: |
