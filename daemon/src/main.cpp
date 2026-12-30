@@ -463,7 +463,7 @@ struct Instance {
   bool boot_completed = false;
   std::string gpu_used, accel_used;
   int vnc_port = 0;  // loopback TCP port of the QEMU VNC server (software display source)
-  std::string display_path = "none";  // stream | screencap | none
+  std::string display_path = "none";  // stream | vnc | screencap | none
   std::string decode_mode = "none";   // software | vaapi | none
   std::string display_error;
   uint64_t display_restarts = 0;
@@ -2473,8 +2473,32 @@ static void screencap_loop(Instance* I) {
 
 static void display_flow(Instance* I) {
   const char* env = getenv("SL_DISPLAY");
-  const bool explicit_pref = env && *env;
-  std::string pref = explicit_pref ? env : "stream";
+  std::string env_pref = (env && *env) ? std::string(env) : std::string();
+  bool explicit_pref = !env_pref.empty();
+  if (env_pref == "vnc") {
+    int dump_fps = 5;
+    bool frames_off = false;
+    if (const char* e = getenv("SL_DUMP_FPS")) {
+      int v = atoi(e);
+      if (v == 0) frames_off = true;
+      else if (v >= 1 && v <= 60) dump_fps = v;
+    }
+    set_display_path(I, "vnc");
+    set_decode_mode(I, "none");
+    logmsg("[" + I->id + "] display path: vnc (SL_DISPLAY=vnc, " +
+           std::to_string(dump_fps) + " fps)");
+    if (frames_off) {
+      logmsg("[" + I->id + "] frame capture disabled (SL_DUMP_FPS=0)");
+      while (I->running && I->display_on) sleep(1);
+      return;
+    }
+    if (vnc_frame_loop(I, dump_fps)) return;
+    logmsg("[" + I->id + "] vnc display unavailable; falling back to default display path");
+    set_display_path(I, "none");
+    explicit_pref = false;
+    env_pref.clear();
+  }
+  std::string pref = explicit_pref ? env_pref : "stream";
   // Without KVM the guest is too slow to encode a video stream: the scrcpy stream
   // stalls within seconds, and the jar re-push on restart wedges the adb link for
   // the rest of the run. Read frames from the QEMU framebuffer instead.
@@ -2759,7 +2783,9 @@ static std::string active_display_path() {
     if (kv.second->display_path != "" && kv.second->display_path != "none") return kv.second->display_path;
   }
   const char* e = getenv("SL_DISPLAY");
-  return (e && std::string(e) == "screencap") ? "screencap" : "stream";
+  std::string d = (e && *e) ? std::string(e) : std::string();
+  if (d == "screencap" || d == "vnc") return d;
+  return "stream";
 }
 static std::string active_decode_mode() {
   std::lock_guard<std::mutex> lk(g_mu);

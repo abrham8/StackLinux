@@ -177,7 +177,7 @@ jobs:
           SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
           SL_DUMP_FPS: ${{ inputs.dump_fps }}
           SL_FRAME_SOURCE: ${{ inputs.frame_source }}
-          SL_DISPLAY: ${{ inputs.frame_source == 'screencap' && 'screencap' || '' }}
+          SL_DISPLAY: ${{ inputs.frame_source == 'screencap' && 'screencap' || inputs.frame_source == 'vnc' && 'vnc' || '' }}
           SL_GUEST_CPU: ${{ inputs.guest_cpu }}
         run: |
           set -u
