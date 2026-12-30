@@ -3,7 +3,7 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
-## Unreleased
+## v0.1.16-beta
 
 - Added: choose Small (640x480), Medium (900x700), or Large (1280x800) as the
   default size for new game windows in launcher Settings. Saved per-package
