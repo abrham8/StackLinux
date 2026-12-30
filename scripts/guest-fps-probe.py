@@ -142,13 +142,15 @@ def parse_sf_latency(text):
             best_name, best = name, valid
     if not best:
         return {"layer": best_name, "refresh_ns": refresh, "rows": 0,
-                "first_ns": None, "last_ns": None, "span_s": 0.0, "fps": 0.0}
+                "first_ns": None, "last_ns": None, "span_s": 0.0, "fps": 0.0,
+                "raw": text}
     first = min(r[1] for r in best)
     last = max(r[1] for r in best)
     span_s = (last - first) / 1e9 if last > first else 0.0
     fps = (len(best) - 1) / span_s if span_s > 0 and len(best) > 1 else 0.0
     return {"layer": best_name, "refresh_ns": refresh, "rows": len(best),
-            "first_ns": first, "last_ns": last, "span_s": span_s, "fps": fps}
+            "first_ns": first, "last_ns": last, "span_s": span_s, "fps": fps,
+            "raw": text}
 
 
 def sf_stats():
@@ -259,6 +261,23 @@ say("host before: fps=%s frame_seq=%s display_path=%s avg_frame_ms=%s"
     % (host0 and host0["fps"], host0 and host0["frame_seq"],
        host0 and host0["display_path"], host0 and host0["avg_frame_ms"]))
 
+# A static screen presents no new frames, so drive a small scroll animation
+# (a slow swipe up and down on the Settings list) for the window. This is a
+# diagnostic redraw load only; it does not change the daemon or the display.
+motion_cmd = ("i=0; while [ $i -lt 40 ]; do "
+              "input swipe 320 420 320 140 700; "
+              "input swipe 320 140 320 420 700; "
+              "i=$((i+1)); done")
+motion = None
+try:
+    motion = subprocess.Popen(["adb", "-s", SERIAL, "shell", motion_cmd],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+except Exception as exc:
+    say("scroll animation could not start: %s" % exc)
+else:
+    say("scroll animation active during the 10 s window")
+time.sleep(0.5)
+
 # Fixed 10 second measurement window.
 t0 = time.monotonic()
 time.sleep(10.0)
@@ -269,6 +288,12 @@ gfx1 = gfx_total(pkg)
 t_gfx1 = time.monotonic()
 sf1 = sf_stats()
 top1 = top_snapshot(pkg, "after")
+if motion is not None:
+    try:
+        motion.kill()
+        motion.wait(timeout=5)
+    except Exception:
+        pass
 dt = t1 - t0
 
 say("measurement window: %.2f s" % dt)
@@ -289,10 +314,9 @@ if sf0["last_ns"] and sf1["last_ns"] and sf1["last_ns"] > sf0["last_ns"] and dt 
     # The after buffer holds the newest runs; rows newer than sf0's last
     # timestamp are frames presented during the window. The 127-row ring caps
     # this value, so the span fps above is the rate when the buffer wrapped.
-    raw_lat = adb_shell("dumpsys SurfaceFlinger --latency", 45)
     max_valid = (1 << 63) - 1
     newer = 0
-    for line in raw_lat.splitlines():
+    for line in sf1["raw"].splitlines():
         toks = line.strip().split()
         if len(toks) == 3:
             try:
