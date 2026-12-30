@@ -5,6 +5,9 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Changed: the boot check retry workflow now retries twice instead of once, so
+  a run gets three attempts. The preflight rejects AMD hosts in about 40
+  seconds, and two AMD hosts in a row lost the whole run (run 191).
 - Fixed: `scripts/check-arm64.sh` looked for binfmt entries named `houdini` and
   `houdini64`. Houdini registers `arm64_dyn` and `arm64_exe` (64-bit ARM) and
   `arm_dyn` and `arm_exe` (32-bit ARM), so the check failed on a good guest.
