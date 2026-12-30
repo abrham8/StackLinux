@@ -9,18 +9,18 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.16**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.16-beta>
+The current beta is **StackLinux beta 0.1.17**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.17-beta>
 
 You can pick the default size of a game window in launcher Settings (Small,
 Medium or Large), and `scripts/check-arm64.sh` checks that a guest can run
-arm64-only games.
+arm64-only games. The check now passes on a real guest.
 
-**AppImage.** Download `StackLinux-v0.1.16-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.17-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `899f177c59bb25109dd8e904c4f972a33e2c9d180ab48c71998de7a77046633d`
+SHA-256: `34950998a96285e56e561803164b0045a6b3bd41bfa2285a505f5846d2f810b2`
 
 **Tarball.** Download `stacklinux-beta-20261230.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
@@ -28,13 +28,13 @@ setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `2f5ef0f2a242b1559ae9caa94082aa235c2c0fd5a9f8ce3b83faab20020d9b27`
+SHA-256: `cf7bf95ea0a117be74b2b6a71f55d0345072b8553c023ab26353a4b2ee119c7f`
 
 Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.16-beta  # one tag
+bash scripts/check-release.sh v0.1.17-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
