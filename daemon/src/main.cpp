@@ -536,6 +536,31 @@ struct Instance {
   }
 };
 
+// A marker echo and the marker itself are the same bytes, so the first match can
+// be the typed command (run 145 read BOOTCOMPLETED=$(g out of the echo). The
+// guest prints the marker as its own line, so only a marker at the start of a
+// line counts.
+static size_t marker_line(const std::string& out, const std::string& marker) {
+  if (marker.empty()) return std::string::npos;
+  size_t at = 0;
+  while (at <= out.size()) {
+    if (at == 0 || out[at - 1] == '\n' || out[at - 1] == '\r') {
+      if (out.compare(at, marker.size(), marker) == 0) return at;
+    }
+    const size_t nl = out.find('\n', at);
+    if (nl == std::string::npos) break;
+    at = nl + 1;
+  }
+  return std::string::npos;
+}
+
+// The guest kernel says so itself when the framework comes up, and that line
+// needs no property read: run 145 attempt 2 booted at 306 s of guest uptime
+// while every probe answer after 64 s was empty.
+static bool console_says_booted(const std::string& text) {
+  return text.find("processing action (sys.boot_completed=1)") != std::string::npos;
+}
+
 static bool console_restart_adbd(Instance* I, const std::function<void(const std::string&)>& log) {
   std::lock_guard<std::mutex> lk(I->serial_mu);
   if (!I->serial_ready.load() || I->serial.fd < 0) {
@@ -550,7 +575,7 @@ static bool console_restart_adbd(Instance* I, const std::function<void(const std
   const std::string begin = base + "BEGIN";
   const std::string end = base + "END";
   const std::string cmd =
-      "M=" + base +
+      "stty -echo 2>/dev/null; M=" + base +
       "; echo ${M}BEGIN; setprop ctl.stop adbd; sleep 2; setprop ctl.start adbd; "
       "sleep 2; echo SVC=$(getprop init.svc.adbd); "
       "echo PS=$(ps -A 2>/dev/null | grep -c '[a]dbd'); echo ${M}END";
@@ -561,7 +586,7 @@ static bool console_restart_adbd(Instance* I, const std::function<void(const std
   const bool got_end = I->serial.wait_for(end, 25000, &out);
   append_file(I->run_dir() + "/serial.log", out);
   std::string section = out;
-  const size_t bp = out.find(begin);
+  const size_t bp = marker_line(out, begin);
   if (bp != std::string::npos) section = out.substr(bp + begin.size());
   auto read_value = [&](const std::string& key) {
     const size_t p = section.find(key);
@@ -596,25 +621,29 @@ static void console_boot_probe(Instance* I, const std::string& when) {
   // The command echo comes back on the console too, so every value is read
   // from the answer after BEGIN, never from the whole output.
   const std::string cmd =
-      "echo " + begin + "; "
+      "stty -echo 2>/dev/null; echo " + begin + "; "
       "for s in zygote surfaceflinger bootanim adbd netd vold installd; do "
       "echo SVC_$s=$(getprop init.svc.$s); done; "
       "echo BOOTCOMPLETED=$(getprop sys.boot_completed); "
       "echo UPTIME=$(cut -d' ' -f1 /proc/uptime); "
       "echo PSSTART; ps -A 2>/dev/null | grep -E 'zygote|system_server|surfaceflinger|bootanim|adbd'; "
       "echo PSEND; "
-      "echo CRASHSTART; logcat -b crash -d 2>&1 | tail -40; echo CRASHEND; "
-      "echo LOGSTART; logcat -d -t 80 2>&1 | tail -80; echo LOGEND; "
+      "echo CRASHSTART; logcat -b crash -d 2>&1 | tail -25; echo CRASHEND; "
+      "echo LOGSTART; logcat -d -t 40 2>&1 | tail -40; echo LOGEND; "
       "echo " + end;
   logmsg("[" + I->id + "] boot probe (" + when + "): asking the guest console what its init has started");
-  I->serial.drain(150);
+  // The console echoes the typed command, and the echo is long enough to wrap
+  // and jam the guest shell, so read what waits before the probe too: it can
+  // hold the kernel's own boot-completed line.
+  const std::string waiting = I->serial.drain(150);
+  append_file(I->run_dir() + "/serial.log", waiting);
   I->serial.send_line(cmd);
   std::string out;
   const bool got_end = I->serial.wait_for(end, 60000, &out);
   append_file(I->run_dir() + "/serial.log", out);
   append_file(I->run_dir() + "/boot-probe.log", "\n==== probe " + when + " ====\n" + out + "\n");
   std::string section = out;
-  const size_t bp = out.find(begin);
+  const size_t bp = marker_line(out, begin);
   if (bp != std::string::npos) section = out.substr(bp + begin.size());
   auto value = [&](const std::string& key) {
     const size_t p = section.find(key);
@@ -623,7 +652,7 @@ static void console_boot_probe(Instance* I, const std::string& when) {
     const size_t e = section.find_first_of("\r\n", s);
     return trim(section.substr(s, e == std::string::npos ? std::string::npos : e - s));
   };
-  if (value("BOOTCOMPLETED=") == "1") {
+  if (value("BOOTCOMPLETED=") == "1" || console_says_booted(out) || console_says_booted(waiting)) {
     I->probe_booted = true;
     I->probe_booted_ms = wall_ms();
   }
@@ -656,7 +685,7 @@ static void console_boot_probe_series(Instance* I) {
       if (!I->running || I->stopping) return;
       at += step;
       console_boot_probe(I, "t+" + std::to_string(at) + "s");
-      if (I->boot_completed) return;
+      if (I->boot_completed || I->probe_booted) return;
     }
   }).detach();
 }
@@ -688,7 +717,9 @@ static bool adb_recover_instance(Instance* I, const std::string& reason) {
   bool use_console = false;
   {
     std::lock_guard<std::mutex> lk(I->mu);
-    use_console = I->boot_completed;
+    // A guest that booted but never answered adb is exactly when the console
+    // has to restart adbd, so the console's word counts as booted too.
+    use_console = I->boot_completed || I->probe_booted.load();
   }
   std::function<bool()> console_restart;
   if (use_console && I->serial_ready.load()) {
@@ -1432,13 +1463,25 @@ static void boot_flow(Instance* I) {
     } else if (now_ms() >= next_diag && shell_ok) {
       // Log progress from the serial console so a slow boot is easy to read.
       next_diag = now_ms() + 60000;
+      // The boot probe thread writes to the same console, so take the console
+      // lock: two writers interleaved their commands in run 145 and the guest
+      // shell jammed. Markers are built by the shell, so the typed echo of the
+      // command cannot satisfy the wait (the echo holds ${M}, not its value).
+      std::lock_guard<std::mutex> lk(I->serial_mu);
+      const std::string tag = "SLDIAG" + std::to_string(wall_ms());
       sc.drain((int)std::min<int64_t>(300, remaining_boot_ms()));
-      sc.send_line("echo SL_DIAG_BEGIN; ip -o -4 addr 2>/dev/null | head -3; getprop sys.boot_completed; getprop init.svc.adbd; tail -2 /data/local/tmp/slnet2.log 2>/dev/null; echo SL_DIAG_END");
+      sc.send_line("stty -echo 2>/dev/null; M=" + tag +
+                   "; echo ${M}B; ip -o -4 addr 2>/dev/null | head -3; "
+                   "getprop sys.boot_completed; getprop init.svc.adbd; "
+                   "tail -2 /data/local/tmp/slnet2.log 2>/dev/null; echo ${M}E");
       std::string diag;
-      if (sc.wait_for("SL_DIAG_END",
+      if (sc.wait_for(tag + "E",
                       (int)std::min<int64_t>(8000, remaining_boot_ms()), &diag)) {
-        std::string one;
-        for (char c : diag) one += (c == '\n' || c == '\r') ? ' ' : c;
+        append_file(serial_log, diag);
+        if (console_says_booted(diag) && !I->probe_booted.exchange(true)) I->probe_booted_ms = wall_ms();
+        const size_t bp = marker_line(diag, tag + "B");
+        std::string one = bp == std::string::npos ? diag : diag.substr(bp + tag.size() + 1);
+        for (char& c : one) if (c == '\n' || c == '\r') c = ' ';
         while (!one.empty() && one.front() == ' ') one.erase(one.begin());
         if (one.size() > 300) one = one.substr(one.size() - 300);
         logmsg("[" + I->id + "] adb state=" + st + " serial: " + trim(one));
