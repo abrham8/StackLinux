@@ -666,7 +666,8 @@ All four checks must print `OK`, and the check exits with code 0:
 - `ro.dalvik.vm.native.bridge` is `libhoudini.so`
 - the Houdini files are in the guest (`/system/lib64/libhoudini.so`,
   `/system/lib/houdini`, `/system/bin/houdini64`)
-- the `binfmt_misc` entries `houdini` and `houdini64` are registered
+- the `binfmt_misc` entries `arm64_dyn` and `arm64_exe` are registered (the
+  boot service `enable_nativebridge` adds them on every boot)
 
 With the game running, `adb shell cat /proc/<pid>/maps | grep houdini64`
 shows `houdini64` lines. That proves the game's native code runs through the

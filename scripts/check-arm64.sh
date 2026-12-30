@@ -34,7 +34,7 @@ Checks:
   1. guest abilist64 contains arm64-v8a
   2. ro.dalvik.vm.native.bridge is set
   3. the Houdini files are in the guest
-  4. the binfmt_misc entries houdini and houdini64 are registered
+  4. the binfmt_misc entries arm64_dyn and arm64_exe are registered
 EOF
 }
 
@@ -66,7 +66,7 @@ Would ask the daemon for the instance adb port, then run these adb checks:
   OK/FAIL  guest abilist64 contains arm64-v8a  (getprop ro.product.cpu.abilist64)
   OK/FAIL  ro.dalvik.vm.native.bridge is set  (expect libhoudini.so)
   OK/FAIL  Houdini files in the guest  (/system/lib64/libhoudini.so, /system/lib/libhoudini.so, /system/bin/houdini64, /system/bin/houdini)
-  OK/FAIL  binfmt_misc entries  (/proc/sys/fs/binfmt_misc/houdini, /proc/sys/fs/binfmt_misc/houdini64)
+  OK/FAIL  binfmt_misc entries  (/proc/sys/fs/binfmt_misc/arm64_dyn, /proc/sys/fs/binfmt_misc/arm64_exe)
 Exit code 1 when any check fails.
 EOF
   exit 0
@@ -74,6 +74,7 @@ fi
 
 ok() { printf 'OK: %s\n' "$*"; }
 no() { printf 'FAIL: %s\n' "$*" >&2; FAILS=$((FAILS + 1)); }
+warn() { printf 'WARN: %s\n' "$*"; }
 
 if ! command -v adb >/dev/null 2>&1; then
   echo "adb is required. Install the Android platform tools and put adb on PATH." >&2
@@ -152,12 +153,19 @@ else
   no "Houdini files are missing in the guest:$MISSING"
 fi
 
-# 4. The binfmt_misc entries must be registered (the boot rc adds them).
+# 4. The binfmt_misc entries must be registered (the boot rc adds them with
+# enable_nativebridge). Houdini registers arm64_dyn/arm64_exe for 64-bit ARM
+# code and arm_dyn/arm_exe for 32-bit ARM code.
 BINFMT="$(timeout 25 adb -s "$SERIAL" shell ls /proc/sys/fs/binfmt_misc 2>/dev/null | tr -d '\r' || true)"
-if printf '%s\n' "$BINFMT" | grep -qx 'houdini' && printf '%s\n' "$BINFMT" | grep -qx 'houdini64'; then
-  ok "binfmt_misc entries houdini and houdini64 are registered"
+if printf '%s\n' "$BINFMT" | grep -qx 'arm64_dyn' && printf '%s\n' "$BINFMT" | grep -qx 'arm64_exe'; then
+  ok "binfmt_misc entries arm64_dyn and arm64_exe are registered"
 else
-  no "binfmt_misc entries houdini and houdini64 are not both registered; reboot the guest, then check /system/etc/init/stacklinux-houdini.rc"
+  no "binfmt_misc entries arm64_dyn and arm64_exe are not both registered; reboot the guest, then check /system/etc/init/stacklinux-houdini.rc"
+fi
+if printf '%s\n' "$BINFMT" | grep -qx 'arm_dyn'; then
+  ok "binfmt_misc entry arm_dyn is registered (32-bit ARM code)"
+else
+  warn "binfmt_misc entry arm_dyn is missing, so 32-bit ARM code will not run"
 fi
 
 if [ "$FAILS" -gt 0 ]; then

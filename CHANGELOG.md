@@ -5,6 +5,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: `scripts/check-arm64.sh` looked for binfmt entries named `houdini` and
+  `houdini64`. Houdini registers `arm64_dyn` and `arm64_exe` (64-bit ARM) and
+  `arm_dyn` and `arm_exe` (32-bit ARM), so the check failed on a good guest.
+  The first real run (boot check 190) showed the guest was correct all along.
 - Added: the boot check runs `scripts/check-arm64.sh` against the booted guest
   when it adds Houdini (`install_houdini` is set). It writes
   `logs/check-arm64.log` and its result does not fail the run.
