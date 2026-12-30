@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Preflight: KVM and host CPU
+      - name: Preflight - KVM and host CPU
         run: |
           # Fail in seconds when this runner cannot boot the guest at normal
           # speed. The install step and the boot itself used to spend up to 24
