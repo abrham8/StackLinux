@@ -9,7 +9,7 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
 
 ## Where things stand now (2026-12-30)
 
-- Newest release: v0.1.15-beta, with a tarball and an AppImage on the
+- Newest release: v0.1.16-beta, with a tarball and an AppImage on the
   [releases page](https://github.com/abrham8/StackLinux/releases). See
   `CHANGELOG.md` for what each beta added or fixed.
 - Boot: the boot check reaches `state=online` in about 25 s on an Intel cloud
