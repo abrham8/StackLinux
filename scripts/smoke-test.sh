@@ -53,6 +53,14 @@ fi
   fail "collect logs dry-run output"
 pass "test-collect-logs --dry-run"
 
+if ! arm64_output="$(bash "$ROOT/scripts/check-arm64.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$arm64_output" >&2
+  fail "arm64 check dry-run"
+fi
+[[ "$arm64_output" == *"Exit code 1 when any check fails."* ]] ||
+  fail "arm64 check dry-run output"
+pass "check-arm64 --dry-run"
+
 if ! screen_output="$(bash "$ROOT/scripts/test-qmp-screendump.sh" --dry-run 2>&1)"; then
   printf '%s\n' "$screen_output" >&2
   fail "guest screen capture dry-run"
