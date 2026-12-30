@@ -5,6 +5,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+## v0.1.17-beta
+
+- Fixed: `scripts/check-arm64.sh` now passes on a real guest. Boot check 192
+  (run 52829648548) printed OK for the ABI list, the native bridge, the Houdini
+  files and both binfmt entries, then exit code 0.
 - Changed: the boot check retry workflow now retries twice instead of once, so
   a run gets three attempts. The preflight rejects AMD hosts in about 40
   seconds, and two AMD hosts in a row lost the whole run (run 191).
