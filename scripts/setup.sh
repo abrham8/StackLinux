@@ -195,6 +195,13 @@ log() {
 }
 log "start"
 setprop service.adb.tcp.port 5555 2>/dev/null
+# adbd reads the port when it starts. If it is already running, restart it once
+# so it opens the TCP listener the host port is forwarded to. The daemon cannot
+# do this: its serial console shell dies a few seconds into boot in the cloud.
+if [ "$(getprop init.svc.adbd 2>/dev/null)" = "running" ]; then
+  setprop ctl.restart adbd 2>/dev/null
+  log "restarted adbd for tcp port 5555"
+fi
 i=0
 while true; do
   IF=""
@@ -234,6 +241,16 @@ service stacklinux-net /system/bin/sh /system/etc/stacklinux-net.sh
     user root
     group root
     oneshot false
+
+# Start as early as the service class allows, and again whenever adbd comes up.
+# The cloud guest loses its serial console shell about 10 s into boot, so the
+# daemon cannot set the adb TCP port from there. Waiting for boot_completed was
+# also wrong: the host needs adb before Android reports boot complete.
+on boot
+    start stacklinux-net
+
+on property:init.svc.adbd=running
+    start stacklinux-net
 
 on property:sys.boot_completed=1
     start stacklinux-net
