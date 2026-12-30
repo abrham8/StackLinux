@@ -568,6 +568,23 @@ jobs:
             timeout 25 adb -s "$SERIAL" shell pm list features 2>/dev/null | head -3 || true
           } | tee logs/houdini.txt
 
+      # Optional: run the arm64 game path check (scripts/check-arm64.sh) against
+      # this booted guest. The docs point Roblox and other ARM-only game users
+      # at this script, so a real guest run shows the script and the guest agree.
+      # It only reads guest state, so a failure is kept in the logs.
+      - name: ARM64 game path check (optional)
+        if: inputs.install_houdini != ''
+        timeout-minutes: 10
+        continue-on-error: true
+        run: |
+          set -u
+          export PATH="$PWD/.toolchain/android-platform-tools/platform-tools:$PATH"
+          set +e
+          bash scripts/check-arm64.sh --instance beta 2>&1 | tee logs/check-arm64.log
+          CODE="${PIPESTATUS[0]}"
+          set -e
+          echo "check-arm64 exit code: $CODE" | tee -a logs/check-arm64.log
+
       # Optional: install a real app and launch it. This proves that an ARM app
       # really runs through the translation layer, so it keeps the install
       # output, the process id, the logcat and a picture of the guest screen.
