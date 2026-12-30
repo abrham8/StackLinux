@@ -5,6 +5,8 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Changed: the boot check preflight no longer rejects AMD hosts. It prints a
+  warning and lets the boot run. Our rule: AMD is allowed now.
 - Added: the boot check now opens the launcher on the virtual display while the
   instance is online and saves `logs/launcher.png`. This screenshot shows the
   instance card and is kept with the other run logs. A failure does not fail

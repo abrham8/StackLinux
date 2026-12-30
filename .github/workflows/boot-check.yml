@@ -109,15 +109,17 @@ jobs:
           fi
           ls -l /dev/kvm
           echo "preflight: KVM usable"
-          # Good runs boot in 25-29 s on Intel runners. On non-Intel KVM hosts
-          # the Android guest stalls with kernel soft lockups and adb never
-          # comes back (runs 153, 160-163, 165, 166), so reject them fast and
-          # let the retry workflow get a fresh runner.
+          # Good runs boot in 25-29 s on Intel runners. Some non-Intel KVM
+          # hosts stalled the guest with kernel soft lockups and adb never came
+          # back (runs 153, 160-163, 165, 166), so the check used to reject AMD
+          # hosts fast and lose the attempt. The boot probe, the wedge retry
+          # and the three-attempt retry workflow now cover a stalled guest, so
+          # an AMD host gets a real try instead. It only warns.
           if [ "${VENDOR:-}" != "GenuineIntel" ]; then
-            echo "preflight failed: runner CPU vendor is ${VENDOR:-unknown} (${MODEL:-unknown}), not GenuineIntel; the Android guest stalls under KVM on these hosts"
-            exit 1
+            echo "preflight warning: runner CPU vendor is ${VENDOR:-unknown} (${MODEL:-unknown}), not GenuineIntel; the guest may stall under KVM on this host, the boot retry will try to recover"
+          else
+            echo "preflight: host CPU is Intel; boot check can run"
           fi
-          echo "preflight: host CPU is Intel; boot check can run"
           # Record how fast this host is before the guest exists. A slow host
           # boots the guest late or not at all (run 180 was a Xeon 6975P), so a
           # number here makes a late boot easy to explain afterwards. It only
@@ -142,6 +144,9 @@ jobs:
             echo "- host CPU: ${VENDOR:-unknown} ${MODEL:-unknown}"
             echo "- nproc: $(nproc)"
             echo "- host speed: ${SPEED} ns/iter"
+            if [ "${VENDOR:-}" != "GenuineIntel" ]; then
+              echo "- note: non-Intel host, allowed to run (warning only)"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install host packages
