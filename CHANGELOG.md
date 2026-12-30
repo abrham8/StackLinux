@@ -3,6 +3,12 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## Unreleased
+
+- Added: the boot check runs `scripts/check-arm64.sh` against the booted guest
+  when it adds Houdini (`install_houdini` is set). It writes
+  `logs/check-arm64.log` and its result does not fail the run.
+
 ## v0.1.16-beta
 
 - Added: choose Small (640x480), Medium (900x700), or Large (1280x800) as the
