@@ -45,6 +45,9 @@ on:
       console_wait_minutes:
         description: Minutes to wait for a guest serial console prompt (0 = 30)
         default: "15"
+      guest_cpu:
+        description: Guest CPU under KVM (host = the plain host CPU, model = the named model without the Intel vendor override, empty = automatic)
+        default: ""
       extra_append:
         description: Extra guest kernel parameters (for example loglevel=8 ignore_loglevel)
         default: ""
@@ -177,6 +180,7 @@ jobs:
           SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
           SL_DUMP_FPS: ${{ inputs.dump_fps }}
           SL_FRAME_SOURCE: ${{ inputs.frame_source }}
+          SL_GUEST_CPU: ${{ inputs.guest_cpu }}
         run: |
           set -u
           export SL_HOME="$PWD/data"
