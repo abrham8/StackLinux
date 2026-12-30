@@ -26,6 +26,10 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
   a runner without a writable `/dev/kvm` or without an Intel CPU, and a failed
   run retries once on a fresh runner. The guest frame rate probe is a normal
   step of the test.
+- Game window size: on `main` and not yet in a release, launcher Settings has a
+  "Game window size" control for Small (640x480), Medium (900x700) and Large
+  (1280x800). New game windows use it. A window you already resized keeps its
+  saved size.
 - Issues 44 (Houdini boot hang) and 45 (adb offline after boot) are fixed and
   closed. Issue #31 (beta tarballs) is the only open issue.
 - Before a release: `make -C daemon`, `bash scripts/smoke-test.sh` (37 PASS),
