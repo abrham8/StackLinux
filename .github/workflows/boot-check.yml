@@ -36,9 +36,7 @@ on:
       houdini_script:
         description: With houdini_service=0, keep enable_nativebridge (1 = yes)
         default: ""
-      houdini_rc:
-        description: With houdini_service=0, keep stacklinux-houdini.rc (1 = yes)
-        default: ""
+
       houdini_files:
         description: Houdini file filter (empty/all = all files, fake-libs = only the two fake-libs/libart.so stubs, no-fake-libs = all except those two)
         default: ""
@@ -108,7 +106,6 @@ jobs:
           STACKLINUX_HOUDINI_RAMDISK: ${{ inputs.houdini_ramdisk }}
           STACKLINUX_HOUDINI_SERVICE: ${{ inputs.houdini_service }}
           STACKLINUX_HOUDINI_SCRIPT: ${{ inputs.houdini_script }}
-          STACKLINUX_HOUDINI_RC: ${{ inputs.houdini_rc }}
           STACKLINUX_HOUDINI_FILES: ${{ inputs.houdini_files }}
         run: bash scripts/install.sh
 
