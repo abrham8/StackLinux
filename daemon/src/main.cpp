@@ -1478,9 +1478,16 @@ static void boot_flow(Instance* I) {
       std::lock_guard<std::mutex> lk(I->serial_mu);
       const std::string tag = "SLDIAG" + std::to_string(wall_ms());
       sc.drain((int)std::min<int64_t>(300, remaining_boot_ms()));
+      // Also make the guest open the adb TCP port if it has not. The console
+      // shell can be deaf for minutes during boot, so this line doubles as the
+      // retry for the setup that ran before the adb wait.
       sc.send_line("stty -echo 2>/dev/null; M=" + tag +
+                   "; p=$(getprop service.adb.tcp.port 2>/dev/null); "
+                   "if [ \"$p\" != \"5555\" ]; then setprop service.adb.tcp.port 5555 2>/dev/null; "
+                   "setprop ctl.restart adbd 2>/dev/null; fi"
                    "; echo ${M}B; ip -o -4 addr 2>/dev/null | head -3; "
                    "getprop sys.boot_completed; getprop init.svc.adbd; "
+                   "getprop service.adb.tcp.port; grep -c ':15B3' /proc/net/tcp 2>/dev/null; "
                    "tail -2 /data/local/tmp/slnet2.log 2>/dev/null; echo ${M}E");
       std::string diag;
       if (sc.wait_for(tag + "E",
