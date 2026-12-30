@@ -169,6 +169,10 @@ if [ ! -x "$ROOT/build/stacklinux-viewer" ]; then
 else
   pass "build viewer (already built)"
 fi
+if ! "$ROOT/build/stacklinux-viewer" --help | grep -q -- '--window-size <WxH>'; then
+  fail "viewer --window-size usage"
+fi
+pass "viewer --window-size usage"
 
 if [ ! -x "$ROOT/build/stacklinux-launcher" ]; then
   if ! make -C "$ROOT/launcher" >/dev/null; then
@@ -383,6 +387,16 @@ then
   fail "GET /api/status decoder budget fields"
 fi
 pass "GET /api/status decoder budget fields"
+http_check "GET /api/window-size" GET /api/window-size
+if [[ "$(cat "$TMP_HOME/response.json")" != *'"preset":"medium"'* ]]; then
+  fail "GET /api/window-size default preset"
+fi
+http_check "POST /api/window-size" POST /api/window-size '{"preset":"large"}'
+if [[ "$(cat "$TMP_HOME/response.json")" != *'"preset":"large"'* ||
+      "$(cat "$TMP_HOME/window-size.json")" != *'"preset": "large"'* ]]; then
+  fail "POST /api/window-size persistence"
+fi
+http_check "POST /api/window-size reset" POST /api/window-size '{"preset":"medium"}'
 http_check "GET /api/instances" GET /api/instances
 http_check "POST /api/instances" POST /api/instances '{"name":"smoke-test"}'
 http_check "GET /api/instances after create" GET /api/instances

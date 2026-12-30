@@ -248,7 +248,9 @@ Stop an instance: `curl -s -X POST http://127.0.0.1:19400/api/instances/beta/sto
 Own-window mode works with both QEMU and Waydroid. Enable it in the launcher,
 select an installed app, then use **Own window** to open a separate resizable
 desktop window. QEMU windows show the instance screen and remember their size
-and position per package in `~/.config/stacklinux/config.json`.
+and position per package in `~/.config/stacklinux/config.json`. In Settings,
+**Game window size** cycles the default size for new QEMU game windows; saved
+per-package sizes take precedence.
 
 ## Start a game from the desktop
 

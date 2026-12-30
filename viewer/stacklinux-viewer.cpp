@@ -1,7 +1,7 @@
 // StackLinux host viewer: shows an Android instance frame in a native X11 window
 // and forwards keyboard / mouse input to the stacklinuxd HTTP API.
 //
-// Usage: stacklinux-viewer --instance <id> [--host 127.0.0.1] [--port 19400] [--title <title>]
+// Usage: stacklinux-viewer --instance <id> [--host 127.0.0.1] [--port 19400] [--title <title>] [--window-size <WxH>]
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -321,6 +321,7 @@ static void handle_key_press(Display* dpy, XKeyEvent& event) {
 
 int main(int argc, char** argv) {
   std::string title;
+  sl::OwnWindowGeometry geometry;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--instance" && i + 1 < argc) g_inst = argv[++i];
@@ -329,8 +330,10 @@ int main(int argc, char** argv) {
     else if (a == "--host" && i + 1 < argc) g_host = argv[++i];
     else if (a == "--port" && i + 1 < argc) g_port = atoi(argv[++i]);
     else if (a == "--title" && i + 1 < argc) title = argv[++i];
+    else if (a == "--window-size" && i + 1 < argc)
+      geometry = sl::own_window_geometry_from_size(argv[++i]);
     else if (a == "--help") {
-      printf("usage: stacklinux-viewer --instance <id> [--package <package>] [--own-window] [--host 127.0.0.1] [--port 19400] [--title <t>]\n");
+      printf("usage: stacklinux-viewer --instance <id> [--package <package>] [--own-window] [--window-size <WxH>] [--host 127.0.0.1] [--port 19400] [--title <t>]\n");
       return 0;
     }
   }
@@ -338,7 +341,6 @@ int main(int argc, char** argv) {
     fprintf(stderr, "stacklinux-viewer: --own-window requires a valid --package\n");
     return 2;
   }
-  sl::OwnWindowGeometry geometry;
   if (g_own_window) sl::load_own_window_geometry(g_package, geometry);
   if (!g_package.empty() && sl::valid_package(g_package)) {
     g_profile.package = g_package;
