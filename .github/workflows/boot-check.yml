@@ -87,6 +87,38 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Preflight: KVM and host CPU
+        run: |
+          # Fail in seconds when this runner cannot boot the guest at normal
+          # speed. The install step and the boot itself used to spend up to 24
+          # minutes on these hosts before failing.
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm || true
+          fi
+          VENDOR="$(awk -F: '/^vendor_id/{gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo)"
+          MODEL="$(awk -F: '/^model name/{sub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo)"
+          MHZ="$(awk -F: '/^cpu MHz/{gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo)"
+          echo "preflight: host CPU vendor=${VENDOR:-unknown} model=${MODEL:-unknown} mhz=${MHZ:-unknown} nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg)"
+          if [ ! -c /dev/kvm ]; then
+            echo "preflight failed: /dev/kvm is missing (not a character device); KVM is required because QEMU TCG is too slow"
+            exit 1
+          fi
+          if [ ! -w /dev/kvm ]; then
+            echo "preflight failed: /dev/kvm is not writable by the runner user after chmod; KVM cannot be opened"
+            exit 1
+          fi
+          ls -l /dev/kvm
+          echo "preflight: KVM usable"
+          # Good runs boot in 25-29 s on Intel runners. On non-Intel KVM hosts
+          # the Android guest stalls with kernel soft lockups and adb never
+          # comes back (runs 153, 160-163, 165, 166), so reject them fast and
+          # let the retry workflow get a fresh runner.
+          if [ "${VENDOR:-}" != "GenuineIntel" ]; then
+            echo "preflight failed: runner CPU vendor is ${VENDOR:-unknown} (${MODEL:-unknown}), not GenuineIntel; the Android guest stalls under KVM on these hosts"
+            exit 1
+          fi
+          echo "preflight: host CPU is Intel; boot check can run"
+
       - name: Install host packages
         run: |
           sudo apt-get update
@@ -145,25 +177,6 @@ jobs:
             sleep 3
           fi
           test -S /tmp/.X11-unix/X99 || { echo "no X display on :99"; tail -20 logs/xvfb-system.log 2>/dev/null; exit 1; }
-
-      - name: Make KVM usable when the runner has it
-        run: |
-          # GitHub-hosted Ubuntu runners have /dev/kvm, owned by root:kvm with
-          # mode 660, and the runner user is not in the kvm group. The daemon
-          # only uses KVM when it can open /dev/kvm, so without this it falls
-          # back to slow software CPU emulation (TCG), and the boot sits on the
-          # edge of the boot time limit (run 115 timed out after 30 min).
-          if [ -e /dev/kvm ]; then
-            sudo chmod 666 /dev/kvm || true
-            ls -l /dev/kvm
-            if [ -w /dev/kvm ]; then
-              echo "KVM usable: hardware acceleration is on"
-            else
-              echo "KVM present but not writable: software emulation (TCG)"
-            fi
-          else
-            echo "no /dev/kvm: software emulation (TCG)"
-          fi
 
       - name: Boot the Android instance
         env:
@@ -613,6 +626,9 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: boot-check-logs
+          # A fresh-runner rerun is the same workflow run, so replace the
+          # previous attempt's artifact instead of failing on its name.
+          overwrite: true
           path: |
             logs/
             data/daemon.log
