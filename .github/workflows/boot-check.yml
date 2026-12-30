@@ -73,6 +73,12 @@ on:
       frame_source:
         description: Display frame source (empty = default, vnc, screendump, adb)
         default: ""
+      display:
+        description: Display path (empty = stream, screencap = no video stream, adb screencap frames)
+        default: ""
+      ffmpeg_threads:
+        description: ffmpeg decode threads (empty = default, 1, 2, auto)
+        default: ""
       post_boot_probe_minutes:
         description: Minutes to probe the guest and its adb link after boot, before any app work (0 or empty = skip)
         default: "0"
@@ -177,6 +183,8 @@ jobs:
           SKIP_NET_HELPER: ${{ inputs.skip_net_helper }}
           SL_DUMP_FPS: ${{ inputs.dump_fps }}
           SL_FRAME_SOURCE: ${{ inputs.frame_source }}
+          SL_DISPLAY: ${{ inputs.display }}
+          SL_FFMPEG_THREADS: ${{ inputs.ffmpeg_threads }}
           SL_GUEST_CPU: ${{ inputs.guest_cpu }}
         run: |
           set -u
