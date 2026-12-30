@@ -8,6 +8,9 @@ Every release here is a beta. Download the newest beta tarball from the
 - Added: the boot check runs `scripts/check-arm64.sh` against the booted guest
   when it adds Houdini (`install_houdini` is set). It writes
   `logs/check-arm64.log` and its result does not fail the run.
+- Added: the boot check preflight measures how fast its host is and writes the
+  CPU and the speed to the run summary. A slow host boots the guest late, so
+  the number makes a late boot easy to explain. It only warns.
 
 ## v0.1.16-beta
 
