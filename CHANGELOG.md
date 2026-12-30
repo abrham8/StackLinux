@@ -3,6 +3,12 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## Unreleased
+
+- Added: choose Small (640x480), Medium (900x700), or Large (1280x800) as the
+  default size for new game windows in launcher Settings. Saved per-package
+  window sizes are unchanged.
+
 ## v0.1.15-beta
 
 - Added: the boot check starts with a preflight step. It checks that `/dev/kvm`

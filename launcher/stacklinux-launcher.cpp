@@ -209,6 +209,13 @@ bool g_action_reported = false;
 int g_mouse_x = -1;
 int g_mouse_y = -1;
 int g_menu_instance = -1;
+int g_window_size_preset = 1;
+
+const char* window_size_preset_name(int preset) {
+  if (preset == 0) return "Small 640x480";
+  if (preset == 2) return "Large 1280x800";
+  return "Medium 900x700";
+}
 
 struct ActionResult {
   std::mutex mutex;
@@ -326,6 +333,23 @@ bool request_json(const std::string& method, const std::string& path, const std:
     return false;
   }
   return true;
+}
+
+void load_window_size_preset() {
+  Json result;
+  if (!request_json("GET", "/api/window-size", "", result)) return;
+  const Json& preset = result.get("preset");
+  if (preset.type == 's' && preset.text == "small") g_window_size_preset = 0;
+  else if (preset.type == 's' && preset.text == "large") g_window_size_preset = 2;
+  else g_window_size_preset = 1;
+}
+
+bool save_window_size_preset() {
+  const char* preset = g_window_size_preset == 0 ? "small" :
+                       g_window_size_preset == 2 ? "large" : "medium";
+  Json result;
+  return request_json("POST", "/api/window-size",
+                      std::string("{\"preset\":\"") + preset + "\"}", result);
 }
 
 std::string json_string(const Json& value, const std::string& fallback = "") {
@@ -1153,8 +1177,8 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
       text(display, window, gc, main_x + 16, y + 39, g_apps[index].package, 48, 11, false);
     }
   } else if (g_tab == 4) {
-    rounded_rect(display, window, gc, surface, main_x, content_y, main_w, 150, 12);
-    rounded_border(display, window, gc, line, main_x, content_y, main_w, 150, 12);
+    rounded_rect(display, window, gc, surface, main_x, content_y, main_w, 192, 12);
+    rounded_border(display, window, gc, line, main_x, content_y, main_w, 192, 12);
     XSetForeground(display, gc, bright.value);
     text(display, window, gc, main_x + 18, content_y + 34, "App window behavior", 28, 17, true);
     XSetForeground(display, gc, muted.value);
@@ -1162,8 +1186,11 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
          "Open supported apps in separate desktop windows.", 48, 13, false);
     button(display, window, gc, foreground, raised, hover, accent_hover, main_x + 18,
            content_y + 76, 188, g_own_window_mode ? "Own-window apps: On" : "Own-window apps: Off");
+    button(display, window, gc, foreground, raised, hover, accent_hover, main_x + 18,
+           content_y + 116, 280, std::string("Game window size: ") +
+                                    window_size_preset_name(g_window_size_preset));
     XSetForeground(display, gc, faint.value);
-    text(display, window, gc, main_x + 18, content_y + 139,
+    text(display, window, gc, main_x + 18, content_y + 183,
          "Own-window apps work with Waydroid and QEMU.", 52, 11, false);
   } else {
     const int phone_w = std::max(180, std::min(280, main_w - 100));
@@ -1338,6 +1365,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "stacklinux-launcher: invalid port\n");
     return 2;
   }
+  load_window_size_preset();
   Display* display = XOpenDisplay(nullptr);
   if (!display) {
     std::fprintf(stderr, "stacklinux-launcher: cannot open X display\n");
@@ -1507,6 +1535,14 @@ int main(int argc, char** argv) {
           const int tab_width = std::max(84, main_w / 5);
           g_tab = std::max(0, std::min(4, (x - main_x) / tab_width));
           g_show_instances = false;
+        } else if (g_tab == 4 && y >= content_y + 116 && y <= content_y + 150 &&
+                   x >= main_x + 18 && x <= main_x + 298) {
+          g_window_size_preset = (g_window_size_preset + 1) % 3;
+          if (save_window_size_preset())
+            g_status = std::string("Game window size: ") +
+                       window_size_preset_name(g_window_size_preset);
+          else
+            g_status = "Could not save game window size";
         } else if (g_tab == 4 && y >= content_y + 76 && y <= content_y + 110 &&
                    x >= main_x + 18 && x <= main_x + 206 && g_selected >= 0) {
           const Instance& instance = g_instances[static_cast<size_t>(g_selected)];
