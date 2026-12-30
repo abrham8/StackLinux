@@ -9,18 +9,18 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.14**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.14-beta>
+The current beta is **StackLinux beta 0.1.15**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.15-beta>
 
-This beta comes as an AppImage and as one tarball. This is the first beta where
-Android comes up on its own in the cloud check: adb connects, the guest gets
-its network, and an app opens in its own desktop window.
+This beta comes as an AppImage and as one tarball. The boot check now stops
+fast on a host that cannot boot Android, retries once on a fresh host, and
+measures the guest frame rate.
 
-**AppImage.** Download `StackLinux-v0.1.14-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.15-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `ced20fa4f80bef8f81ee4494dd593697634ce228c2cca6c035d830de557ec85b`
+SHA-256: `cf7f664c182cff2918b2b660d340be4052eaff913db6b22ee7ff1c352ee7e273`
 
 **Tarball.** Download `stacklinux-beta-20261230.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
@@ -28,13 +28,13 @@ setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `5ec6e6e68a0897b0061712bd38480696de650ab29567a3d49e86380d1549df2f`
+SHA-256: `536126aaabb34af70eb4162bc14b1b6033210e57f1dff3cc508b4e0ea0760e7e`
 
 Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.14-beta  # one tag
+bash scripts/check-release.sh v0.1.15-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
@@ -75,6 +75,20 @@ writes `logs/verify-beta.json`. It exits 0 when every check passed.
 The frame rate is measured after a 3 second warm-up, because the first frames
 right after boot are slow. `--bench <seconds>` sets the measured window (default
 10).
+
+## What the boot test checks
+
+The boot test starts with a preflight step. It checks two things on the test
+machine:
+
+- `/dev/kvm` is present and writable. This lets the Android guest use hardware
+  acceleration.
+- The host CPU is Intel. On AMD hosts the Android guest can hang and never
+  boot.
+
+If either check fails, the run stops in seconds with a clear message. A failed
+first attempt is then retried once on a fresh machine. The retry runs only one
+time, so it cannot loop.
 
 ## What works now
 
