@@ -3,6 +3,23 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## v0.1.15-beta
+
+- Added: the boot check starts with a preflight step. It checks that `/dev/kvm`
+  is present and writable and that the runner CPU is Intel (`GenuineIntel`). A
+  host that fails these checks stops in seconds instead of spending up to 24
+  minutes on a boot that cannot finish.
+- Added: a failed boot check now retries once by itself on a fresh runner
+  (`boot-check-retry.yml`). The retry runs only after attempt 1 fails, so it
+  cannot loop.
+- Added: the boot check measures the guest frame rate after the own-window step
+  and writes the result as a `GUESTFPS:` line in `logs/guest-fps.log`.
+- Added: `SL_DISPLAY=vnc` lets the daemon use the VNC frame source. The boot
+  check takes `frame_source=vnc` (or `screencap`, `adb`, `screendump`).
+- Proven: boot check run 179 on `b1ea175` booted in 25.2 s on an Intel runner
+  and measured 52.6 fps in the guest app. Run 181 failed preflight in 7 s on an
+  AMD host, retried on a fresh Intel runner and booted in 25.2 s.
+
 ## v0.1.14-beta
 
 - Added: the Android image now carries its own network helper. An init
