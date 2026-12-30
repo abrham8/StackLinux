@@ -3,6 +3,26 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## v0.1.14-beta
+
+- Added: the Android image now carries its own network helper. An init
+  service starts it at boot and when `adbd` starts, gives the guest its
+  address (`10.0.2.15`) and default route, and starts `adbd` over TCP so the
+  host can reach it. The install step now looks at the image to pick `/etc`
+  or `/system/etc`, then reads both files back, so a failed write cannot pass.
+- Added: the daemon can read a finished boot from the guest console, asks the
+  guest again while the boot runs, and keeps the guest's own boot log on the
+  serial console.
+- Fixed: adb comes up without the serial console. The progress check sets
+  `service.adb.tcp.port` and restarts `adbd` when the property is missing, and
+  the image helper restarts it once after setting the port.
+- Fixed: the guest display is resized when the instance asks for another size.
+- Fixed: `virtio-vga-gl` now gets the EGL display it needs.
+- Fixed: extra kernel parameters can replace the built-in console parameter.
+- Proven: boot check run 152 reached `state=online` in 25 s on the cloud
+  runner. `adb connected`, the guest got `10.0.2.15`, and the Settings app
+  opened in its own desktop window at 800x600, 17 fps on the software display.
+
 ## v0.1.13-beta
 
 - Added: 64-bit ARM (arm64-v8a) apps now run in the QEMU backend through
