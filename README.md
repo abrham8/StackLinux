@@ -9,31 +9,32 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.13**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.13-beta>
+The current beta is **StackLinux beta 0.1.14**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.14-beta>
 
-This beta comes as an AppImage and as one tarball. It is the first beta that
-runs arm64 apps, such as Roblox, through Houdini.
+This beta comes as an AppImage and as one tarball. This is the first beta where
+Android comes up on its own in the cloud check: adb connects, the guest gets
+its network, and an app opens in its own desktop window.
 
-**AppImage.** Download `StackLinux-v0.1.13-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.14-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `431c4fb6b1e588f76c73e06dd55211f4e236a11a7efb0ecc161fd8750d43eec5`
+SHA-256: `ced20fa4f80bef8f81ee4494dd593697634ce228c2cca6c035d830de557ec85b`
 
-**Tarball.** Download `stacklinux-beta-20261229.tar.gz`, unpack it and follow
+**Tarball.** Download `stacklinux-beta-20261230.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
 setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `75a6148e196c22a3a3d883b4f88520648b3d42522971105fbf96d69cf0d8c561`
+SHA-256: `5ec6e6e68a0897b0061712bd38480696de650ab29567a3d49e86380d1549df2f`
 
 Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.13-beta  # one tag
+bash scripts/check-release.sh v0.1.14-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
