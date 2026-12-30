@@ -21,7 +21,8 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
   `SurfaceFlinger --latency`.
 - ARM apps: arm64-v8a apps run in the QEMU backend through Houdini. The arm64
   Roblox APK installs, launches and draws its first screen in about 2 s (run
-  129).
+  129). `scripts/check-arm64.sh` checks a running guest for arm64 support, and
+  the README section "ARM-only games (Roblox and others)" has the setup steps.
 - Boot test: the workflow starts with a preflight step that stops in seconds on
   a runner without a writable `/dev/kvm` or without an Intel CPU, and a failed
   run retries once on a fresh runner. The guest frame rate probe is a normal
@@ -32,8 +33,8 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
   saved size.
 - Issues 44 (Houdini boot hang) and 45 (adb offline after boot) are fixed and
   closed. Issue #31 (beta tarballs) is the only open issue.
-- Before a release: `make -C daemon`, `bash scripts/smoke-test.sh` (37 PASS),
-  and `bash scripts/check-release.sh`.
+- Before a release: `make -C daemon`, `bash scripts/smoke-test.sh`, and
+  `bash scripts/check-release.sh`.
 - The sections below are history from 2026-12-27 and earlier.
 
 ## Latest cloud test (2026-12-27)
@@ -295,7 +296,8 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
    runners may run it, or keep the Intel-only rule.
 2. Launcher: let the user pick the game window size, with a default size.
 3. More real-game coverage for the arm64 path (Roblox and other ARM-only
-   games).
+   games). The docs and `scripts/check-arm64.sh` are done; the games still need
+   real runs.
 4. Farm mode (many instances) only after the beta is stable.
 
 ## Run 49 (2026-12-27)

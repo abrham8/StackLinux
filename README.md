@@ -623,6 +623,70 @@ setup skips it when the image has none. The `Boot check` workflow takes the
 same three values as inputs, so a cloud run can test a new image without a
 local download. Bliss OS is not tested in StackLinux yet.
 
+## ARM-only games (Roblox and others)
+
+Some games ship only 64-bit ARM (`arm64-v8a`) native code. The beta guest is
+Android 9 x86_64, so these games run through Intel Houdini. Set it up once, then
+add the game like any other app.
+
+1. Install the image and the tools:
+
+   ```sh
+   bash scripts/install.sh
+   ```
+
+2. Put Houdini into the guest image. Use the arm64 half only; it is smaller:
+
+   ```sh
+   bash scripts/install-houdini.sh --abi arm64
+   ```
+
+   Do this before the first boot, or reboot the guest after it. The boot
+   check workflow does the same with the `install_houdini` and `houdini_abi`
+   inputs.
+
+3. Add the game and start it:
+
+   ```sh
+   bash scripts/add-app.sh game.apk
+   ```
+
+4. Open the game. To run it in its own desktop window, use the app's
+   "Own window" button in the launcher, or `bash scripts/own-window.sh`.
+
+A working setup looks like this. Run the check on a started instance:
+
+```sh
+bash scripts/check-arm64.sh --instance demo
+```
+
+All four checks must print `OK`, and the check exits with code 0:
+
+- the guest `abilist64` contains `arm64-v8a`
+- `ro.dalvik.vm.native.bridge` is `libhoudini.so`
+- the Houdini files are in the guest (`/system/lib64/libhoudini.so`,
+  `/system/lib/houdini`, `/system/bin/houdini64`)
+- the `binfmt_misc` entries `houdini` and `houdini64` are registered
+
+With the game running, `adb shell cat /proc/<pid>/maps | grep houdini64`
+shows `houdini64` lines. That proves the game's native code runs through the
+translation layer.
+
+Known limits:
+
+- No Google Play. Side-load the APK with `scripts/add-app.sh`. Some games need
+  Google Play services and will not start without them.
+- The renderer is software (SwiftShader) on a host without a GPU. In the cloud
+  boot check the guest drew 50 to 56 frames a second at 640x480, and the arm64
+  Roblox APK drew its first screen in about 2 s after launch.
+- A 64-bit ARM app runs slower than the same app built for x86_64, because
+  every native call goes through Houdini.
+- Houdini is Intel's code and is not in this repository. The installer fetches
+  it at run time.
+
+When the game still does not start, see "When an ARM app still does not start"
+above.
+
 ## Pack a beta copy
 
 `scripts/package-beta.sh` builds the daemon, the viewer and the launcher, then

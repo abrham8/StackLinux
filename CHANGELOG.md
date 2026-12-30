@@ -8,6 +8,12 @@ Every release here is a beta. Download the newest beta tarball from the
 - Added: choose Small (640x480), Medium (900x700), or Large (1280x800) as the
   default size for new game windows in launcher Settings. Saved per-package
   window sizes are unchanged.
+- Added: `scripts/check-arm64.sh` checks that a running guest can run arm64
+  games through Houdini. It prints OK or FAIL for the ABI list, the native
+  bridge property, the Houdini files and the binfmt entries, takes `--dry-run`
+  and `--instance`, and exits 1 on a failure. The README has a new section
+  "ARM-only games (Roblox and others)" with the setup steps and the limits.
+- Added: the smoke test runs `scripts/check-arm64.sh --dry-run`.
 
 ## v0.1.15-beta
 
