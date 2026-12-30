@@ -2,6 +2,7 @@
 
 #include "keymap_profile.hpp"
 
+#include <cstdlib>
 #include <fstream>
 #include <string>
 
@@ -14,6 +15,27 @@ struct OwnWindowGeometry {
   int height = 700;
 };
 
+inline OwnWindowGeometry own_window_geometry_from_size(const std::string& value) {
+  OwnWindowGeometry geometry;
+  const auto separator = value.find('x');
+  if (separator == std::string::npos || separator == 0 || separator + 1 >= value.size() ||
+      value.find('x', separator + 1) != std::string::npos)
+    return geometry;
+  try {
+    size_t width_end = 0;
+    size_t height_end = 0;
+    const int width = std::stoi(value.substr(0, separator), &width_end);
+    const int height = std::stoi(value.substr(separator + 1), &height_end);
+    if (width_end != separator || height_end != value.size() - separator - 1 ||
+        width < 320 || width > 16384 || height < 240 || height > 16384)
+      return geometry;
+    geometry.width = width;
+    geometry.height = height;
+  } catch (...) {
+  }
+  return geometry;
+}
+
 inline std::string own_window_config_path() {
   const char* home = std::getenv("HOME");
   if (!home || !*home) return {};
@@ -21,8 +43,15 @@ inline std::string own_window_config_path() {
 }
 
 inline OwnWindowGeometry own_window_geometry_from_json(const json& value,
-                                                        const std::string& package) {
+                                                        const std::string& package,
+                                                        int default_width = 900,
+                                                        int default_height = 700) {
   OwnWindowGeometry geometry;
+  if (default_width >= 320 && default_width <= 16384 &&
+      default_height >= 240 && default_height <= 16384) {
+    geometry.width = default_width;
+    geometry.height = default_height;
+  }
   if (!valid_package(package) || !value.is_object() || !value.contains("own_window") ||
       !value["own_window"].is_object() || !value["own_window"].contains(package) ||
       !value["own_window"][package].is_object())
@@ -46,7 +75,7 @@ inline bool load_own_window_geometry(const std::string& package, OwnWindowGeomet
   try {
     json value;
     input >> value;
-    geometry = own_window_geometry_from_json(value, package);
+    geometry = own_window_geometry_from_json(value, package, geometry.width, geometry.height);
     return true;
   } catch (...) {
     return false;

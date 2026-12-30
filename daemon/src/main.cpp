@@ -54,6 +54,27 @@ static int decoder_budget_max() {
 
 static sl::DecoderBudget g_decoder_budget(decoder_budget_max());
 
+static std::string own_window_size_preset() {
+  std::ifstream input(g_home + "/window-size.json");
+  if (input) {
+    try {
+      json value;
+      input >> value;
+      const std::string preset = value.value("preset", "medium");
+      if (preset == "small" || preset == "large") return preset;
+    } catch (...) {
+    }
+  }
+  return "medium";
+}
+
+static std::string own_window_size() {
+  const std::string preset = own_window_size_preset();
+  if (preset == "small") return "640x480";
+  if (preset == "large") return "1280x800";
+  return "900x700";
+}
+
 static int64_t boot_timeout_ms() {
   const char* value = getenv("SL_BOOT_TIMEOUT_MS");
   if (value) {
@@ -95,9 +116,10 @@ static bool start_own_window_viewer(const std::string& instance, const std::stri
     return false;
   }
   std::string port_text = std::to_string(port);
+  const std::string window_size = own_window_size();
   std::vector<std::string> arguments = {
       executable, "--instance", instance, "--package", package, "--own-window",
-      "--title", title, "--host", "127.0.0.1", "--port", port_text};
+      "--window-size", window_size, "--title", title, "--host", "127.0.0.1", "--port", port_text};
   std::vector<char*> argv;
   for (auto& argument : arguments) argv.push_back(argument.data());
   argv.push_back(nullptr);
@@ -3182,6 +3204,22 @@ int main(int argc, char** argv) {
            {"decoders_active", decoders.first}, {"decoders_max", decoders.second},
            {"reclaimed", g_reclaimed.load()}, {"host", host_caps()}, {"home", g_home}, {"instances", instance_list()}};
     return from_json(j);
+  });
+
+  srv.route("GET", "/api/window-size", [&](const HttpReq&) {
+    return from_json(json{{"ok", true}, {"preset", own_window_size_preset()}});
+  });
+
+  srv.route("POST", "/api/window-size", [&](const HttpReq& req) {
+    json body;
+    try { body = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
+    if (!body.is_object()) return from_json(err_json("invalid window size preset"));
+    const std::string preset = body.value("preset", "");
+    if (preset != "small" && preset != "medium" && preset != "large")
+      return from_json(err_json("invalid window size preset"));
+    if (!write_file(g_home + "/window-size.json", json{{"preset", preset}}.dump(2) + "\n"))
+      return from_json(err_json("could not save window size", 500));
+    return from_json(json{{"ok", true}, {"preset", preset}});
   });
 
   srv.route("GET", "/api/instances", [&](const HttpReq&) { return from_json(json{{"instances", instance_list()}}); });

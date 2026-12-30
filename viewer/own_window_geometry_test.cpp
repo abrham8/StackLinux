@@ -10,6 +10,22 @@ int main() {
   assert(geometry.x == 50 && geometry.y == 50);
   assert(geometry.width == 900 && geometry.height == 700);
 
+  auto small = sl::own_window_geometry_from_size("640x480");
+  auto defaulted = sl::own_window_geometry_from_json(
+      sl::json::object(), "org.example.game", small.width, small.height);
+  assert(defaulted.x == 50 && defaulted.y == 50);
+  assert(defaulted.width == 640 && defaulted.height == 480);
+  auto invalid_size = sl::own_window_geometry_from_size("320x200");
+  assert(invalid_size.width == 900 && invalid_size.height == 700);
+  invalid_size = sl::own_window_geometry_from_size("not-a-size");
+  assert(invalid_size.width == 900 && invalid_size.height == 700);
+  auto saved_wins = sl::own_window_geometry_from_json(
+      sl::json{{"own_window", {{"org.example.game",
+                                {{"x", 120}, {"y", 80}, {"width", 1100}, {"height", 760}}}}}},
+      "org.example.game", small.width, small.height);
+  assert(saved_wins.x == 120 && saved_wins.y == 80);
+  assert(saved_wins.width == 1100 && saved_wins.height == 760);
+
   char home[] = "/tmp/stacklinux-own-window-test-XXXXXX";
   assert(mkdtemp(home));
   assert(setenv("HOME", home, 1) == 0);
