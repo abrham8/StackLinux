@@ -27,6 +27,7 @@
 #include "renderer.hpp"
 #include "wm_size.hpp"
 #include "guest_cpu.hpp"
+#include "instance_mac.hpp"
 #include "serial_wait.hpp"
 #include "util.hpp"
 
@@ -1138,7 +1139,7 @@ static void boot_flow(Instance* I) {
                            "-drive", "if=none,id=sys,file=" + sysdisk + ",format=raw,cache=unsafe",
                            "-device", "virtio-blk-pci,drive=sys,addr=0x4",
                            "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:" + std::to_string(I->adb_port) + "-10.0.2.15:5555",
-                           "-device", "virtio-net-pci,netdev=net0,addr=0x5"});
+                           "-device", "virtio-net-pci,netdev=net0,addr=0x5,mac=" + sl::instance_mac(I->id)});
   // virtio-vga-gl needs an EGL display to reach the host GPU. That display owns
   // QEMU's single display slot, so an instance on it loses VNC and keeps the
   // scrcpy stream as its frame source.

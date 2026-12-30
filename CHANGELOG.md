@@ -5,6 +5,8 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: each instance now has its own MAC address, derived from its instance
+  id. Before, every instance shared QEMU's default card address.
 - Changed: the boot check preflight no longer rejects AMD hosts. It prints a
   warning and lets the boot run. Our rule: AMD is allowed now.
 - Added: the boot check now opens the launcher on the virtual display while the

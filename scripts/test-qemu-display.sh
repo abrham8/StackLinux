@@ -25,4 +25,9 @@ trap 'rm -rf "$out"' EXIT
 # recover on its retry, so check its choices too.
 "$cxx" -std=c++17 -O1 -o "$out/guest_cpu_test" daemon/test/guest_cpu_test.cpp
 "$out/guest_cpu_test"
+
+# Each instance gets its own stable MAC address, so apps and the guest network
+# see two instances as two devices.
+"$cxx" -std=c++17 -O1 -o "$out/instance_mac_test" daemon/test/instance_mac_test.cpp
+"$out/instance_mac_test"
 echo "QEMU display tests passed"
