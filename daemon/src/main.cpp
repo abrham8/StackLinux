@@ -1477,20 +1477,29 @@ static void boot_flow(Instance* I) {
       // command cannot satisfy the wait (the echo holds ${M}, not its value).
       std::lock_guard<std::mutex> lk(I->serial_mu);
       const std::string tag = "SLDIAG" + std::to_string(wall_ms());
-      sc.drain((int)std::min<int64_t>(300, remaining_boot_ms()));
-      // Also make the guest open the adb TCP port if it has not. The console
-      // shell can be deaf for minutes during boot, so this line doubles as the
-      // retry for the setup that ran before the adb wait.
-      sc.send_line("stty -echo 2>/dev/null; M=" + tag +
-                   "; p=$(getprop service.adb.tcp.port 2>/dev/null); "
+      // Use the one console object the boot probe also uses. A second reader on
+      // the same tty stole the probe answers and lost the diag answers in run
+      // 150, so every check reported a timeout while the guest answered.
+      if (I->serial.fd < 0) { next_diag = now_ms() + 60000; }
+      const std::string waiting = I->serial.drain(150);
+      append_file(serial_log, waiting);
+      // Give the guest its QEMU address and open the adb TCP port if they are
+      // missing, so this line is also a retry when the image helper did not run.
+      I->serial.send_line("stty -echo 2>/dev/null; M=" + tag +
+                   "; IF=\"\"; for c in wifi_eth eth0 eth1; do [ -e /sys/class/net/$c ] && IF=$c; done; "
+                   "if [ -n \"$IF\" ]; then ifconfig $IF 10.0.2.15 netmask 255.255.255.0 up 2>/dev/null; "
+                   "ip route add default via 10.0.2.2 dev $IF 2>/dev/null; fi; "
+                   "p=$(getprop service.adb.tcp.port 2>/dev/null); "
                    "if [ \"$p\" != \"5555\" ]; then setprop service.adb.tcp.port 5555 2>/dev/null; "
                    "setprop ctl.restart adbd 2>/dev/null; fi"
                    "; echo ${M}B; ip -o -4 addr 2>/dev/null | head -3; "
                    "getprop sys.boot_completed; getprop init.svc.adbd; "
                    "getprop service.adb.tcp.port; grep -c ':15B3' /proc/net/tcp 2>/dev/null; "
-                   "tail -2 /data/local/tmp/slnet2.log 2>/dev/null; echo ${M}E");
+                   "echo SLCONF; getprop init.svc.stacklinux-net; "
+                   "ls -l /system/etc/stacklinux-net.sh /system/etc/init/stacklinux-net.rc 2>&1 | tail -2; "
+                   "tail -2 /data/local/tmp/stacklinux-net.log 2>/dev/null; echo ${M}E");
       std::string diag;
-      if (sc.wait_for(tag + "E",
+      if (I->serial.wait_for(tag + "E",
                       (int)std::min<int64_t>(8000, remaining_boot_ms()), &diag)) {
         append_file(serial_log, diag);
         if (console_says_booted(diag) && !I->probe_booted.exchange(true)) I->probe_booted_ms = wall_ms();

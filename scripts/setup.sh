@@ -194,6 +194,8 @@ log() {
   echo "$(date) SLNET: $*" >> "$LOG" 2>/dev/null
 }
 log "start"
+echo "SLNET helper start" > /dev/console 2>/dev/null
+setprop persist.adb.tcp.port 5555 2>/dev/null
 setprop service.adb.tcp.port 5555 2>/dev/null
 # adbd reads the port when it starts. If it is already running, restart it once
 # so it opens the TCP listener the host port is forwarded to. The daemon cannot
@@ -237,10 +239,12 @@ SLNET_SH
     cat > data/iso-build/stacklinux-net.rc <<'SLNET_RC'
 # StackLinux guest network bootstrap (added by setup.sh)
 service stacklinux-net /system/bin/sh /system/etc/stacklinux-net.sh
+    # 'oneshot' takes no value: 'oneshot false' is a parse error and init drops
+    # the whole service, which kept the guest offline in run 150.
     class late_start
     user root
     group root
-    oneshot false
+    oneshot
 
 # Start as early as the service class allows, and again whenever adbd comes up.
 # The cloud guest loses its serial console shell about 10 s into boot, so the
