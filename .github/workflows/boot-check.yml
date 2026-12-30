@@ -592,6 +592,14 @@ jobs:
           if [ -s logs/screen.xwd ]; then convert logs/screen.xwd logs/screen.png || true; rm -f logs/screen.xwd; fi
           ls -l logs
 
+      # Diagnostic: compare guest display frames with host frames over the same
+      # 10 seconds. It only reads counters and writes logs, and its failure does
+      # not fail the run. The output goes to data/instances/beta/guest-fps.log.
+      - name: Guest frame rate probe (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 15
+        run: python3 scripts/guest-fps-probe.py
+
       - name: Stop the instance
         if: always()
         env:
