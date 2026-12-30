@@ -5,6 +5,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: the boot check now opens the launcher on the virtual display while the
+  instance is online and saves `logs/launcher.png`. This screenshot shows the
+  instance card and is kept with the other run logs. A failure does not fail
+  the run.
+
 ## v0.1.17-beta
 
 - Fixed: `scripts/check-arm64.sh` now passes on a real guest. Boot check 192

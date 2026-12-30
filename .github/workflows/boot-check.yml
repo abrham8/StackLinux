@@ -329,6 +329,34 @@ jobs:
           curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance-input.json || true
           cat logs/instance-input.json || true
 
+      # Diagnostic: open the launcher hub on the virtual display while the
+      # instance is online and save a screenshot. It shows the instance card
+      # and the Settings window-size preset. A failure does not fail the run.
+      - name: Launcher screenshot (diagnostic)
+        continue-on-error: true
+        env:
+          DISPLAY: ":99"
+        run: |
+          set -u
+          if [ ! -x build/stacklinux-launcher ]; then echo "launcher binary not built"; exit 0; fi
+          (nohup build/stacklinux-launcher --port 19400 > logs/launcher.log 2>&1 &)
+          sleep 8
+          xdotool search --name 'StackLinux Launcher' getwindowname %@ > logs/launcher-windows.txt 2>&1 || true
+          cat logs/launcher-windows.txt || true
+          # Capture the launcher window alone, so the later own-window check and
+          # any other window on the display do not hide it.
+          WID="$(xdotool search --name 'StackLinux Launcher' 2>/dev/null | head -1)"
+          if [ -n "$WID" ]; then
+            xwd -silent -id "$WID" -out logs/launcher.xwd || true
+          else
+            echo "launcher window not found; falling back to the root window"
+            xwd -root -display :99 -silent -out logs/launcher.xwd || true
+          fi
+          if [ -s logs/launcher.xwd ]; then convert logs/launcher.xwd logs/launcher.png || true; rm -f logs/launcher.xwd; fi
+          pkill -f stacklinux-launcher || true
+          tail -10 logs/launcher.log 2>/dev/null || true
+          ls -l logs/launcher.png 2>/dev/null || true
+
       # Optional: watch the guest and its adb link for a while with no app work,
       # to show whether the link dies on its own or only when an install runs.
       # A diagnosis only: its failure is kept in the logs and the run goes on.
