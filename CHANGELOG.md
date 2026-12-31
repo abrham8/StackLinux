@@ -5,6 +5,8 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+## v0.1.18-beta
+
 - Fixed: stopping an instance killed the video decoder at once instead of
   asking it to leave. Run 199 showed the polite stop never worked: ffmpeg sat
   alive for the full 5 s wait and then took a SIGKILL, because the daemon
