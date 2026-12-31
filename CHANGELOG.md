@@ -5,6 +5,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: a display watchdog in the daemon. When no new frame arrives for 15
+  seconds it writes one log line with the frame counter, the state of every
+  daemon thread and the kernel wait channel of each. Boot check 193 froze the
+  picture with no log line at all, so this tells a stuck display thread apart
+  from a daemon that stopped.
 - Added: the boot check now stops the boot step early when qemu uses almost no
   CPU for 15 minutes. Boot check 194 spent 78 minutes on a stalled guest and
   left no time for a fresh host; the retry workflow now gets a new attempt.

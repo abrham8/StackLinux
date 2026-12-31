@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cctype>
 #include <cstdlib>
+#include <dirent.h>
 #include <fstream>
 #include <fcntl.h>
 #include <functional>
@@ -2622,7 +2623,44 @@ static void display_flow(Instance* I) {
   screencap_loop(I);
 }
 
+// One line with every thread of this process, its kernel state letter and its
+// wait channel. A display thread that stops publishing frames is then easy to
+// tell apart from a daemon that stopped: the other threads keep their states.
+static std::string thread_state_line() {
+  DIR* d = opendir("/proc/self/task");
+  if (!d) return "threads unknown";
+  std::set<int> tids;
+  while (struct dirent* e = readdir(d)) {
+    if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+    tids.insert(atoi(e->d_name));
+  }
+  closedir(d);
+  std::string out;
+  for (int tid : tids) {
+    const std::string base = "/proc/self/task/" + std::to_string(tid) + "/";
+    char state = '?';
+    {
+      std::ifstream f(base + "stat");
+      std::string line;
+      if (std::getline(f, line)) {
+        size_t rp = line.rfind(')');
+        if (rp != std::string::npos && rp + 2 < line.size()) state = line[rp + 2];
+      }
+    }
+    std::string wchan;
+    {
+      std::ifstream f(base + "wchan");
+      std::getline(f, wchan);
+    }
+    if (!out.empty()) out += " ";
+    out += std::to_string(tid) + ":" + state;
+    if (!wchan.empty()) out += "(" + wchan + ")";
+  }
+  return out;
+}
+
 static void tick_flow(Instance* I) {
+  int64_t last_wd_log = 0;
   while (I->running) {
     usleep(4 * 1000);
     std::vector<Action> acts;
@@ -2630,9 +2668,21 @@ static void tick_flow(Instance* I) {
       std::lock_guard<std::mutex> lk(I->km_mu);
       I->km.tick(acts);
     }
-    if (acts.empty()) continue;
-    std::lock_guard<std::mutex> lk(I->input_mu);
-    for (auto& a : acts) I->input.send(a);
+    if (!acts.empty()) {
+      std::lock_guard<std::mutex> lk(I->input_mu);
+      for (auto& a : acts) I->input.send(a);
+    }
+    // Display watchdog: the viewer shows the last frame for ever when the
+    // display thread goes quiet, and a silent thread left no log line in boot
+    // check 193. This thread is separate, so it can report the freeze and the
+    // state of every thread while the display thread is stuck.
+    if (!I->display_on || I->last_frame_wall <= 0) continue;
+    const int64_t now = wall_ms();
+    const int64_t age = now - I->last_frame_wall;
+    if (age < 15000 || now - last_wd_log < 15000) continue;
+    last_wd_log = now;
+    logmsg("[" + I->id + "] display watchdog: no new frame for " + std::to_string((long)(age / 1000)) +
+           " s (frame_seq=" + std::to_string((unsigned long long)I->fseq) + ") " + thread_state_line());
   }
 }
 
