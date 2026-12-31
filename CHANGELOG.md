@@ -5,6 +5,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: two environment variables tune the video stream without a rebuild.
+  `SL_SCRCPY_BIT_RATE` sets the scrcpy `video_bit_rate` server argument and
+  `SL_SCRCPY_MAX_FPS` sets `max_fps`. Both are opt-in, so the defaults do not
+  change. The daemon logs the server arguments it used to `input.log`.
+
 ## v0.1.20-beta
 
 - Docs: README "Display benchmark" records the measured 2026-12-31 result on CI

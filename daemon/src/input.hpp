@@ -121,9 +121,17 @@ class InputChannel {
       if (!pushed) push_error += " | " + trim(adb.shell("ls -ld /data/local/tmp; id").out);
       if (pushed) {
         note("init: jar pushed in " + std::to_string((now_ms() - push_t0) / 1000) + "s");
+        // Video tuning is opt-in. The server keeps its own defaults (8 Mbps,
+        // no frame cap) unless the host sets one of these two variables.
+        std::string scrcpy_extra;
+        if (const char* br = getenv("SL_SCRCPY_BIT_RATE"); br && *br)
+          scrcpy_extra += " video_bit_rate=" + std::string(br);
+        if (const char* mf = getenv("SL_SCRCPY_MAX_FPS"); mf && *mf)
+          scrcpy_extra += " max_fps=" + std::string(mf);
+        note("server args: control=true tunnel_forward=true" + scrcpy_extra);
         const std::string cmd =
             "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 1.25 "
-            "log_level=info control=true tunnel_forward=true";
+            "log_level=info control=true tunnel_forward=true" + scrcpy_extra;
         sockaddr_in sa{};
         sa.sin_family = AF_INET;
         sa.sin_port = htons((uint16_t)port_);

@@ -444,6 +444,24 @@ a stream that kept stalling. The guest now boots with `audit=0`, so a boot does
 not turn into an audit storm. The remaining gap is about 2%, and the guest
 picture rate follows the 60 Hz display.
 
+### Tune the video stream
+
+The scrcpy server starts with its own defaults: no frame cap, and the 8 Mbps
+video bit rate. Two environment variables add one server argument each, so you
+can test another setting without a rebuild:
+
+- `SL_SCRCPY_BIT_RATE` sets `video_bit_rate` in bits per second, for example
+  `16000000` for 16 Mbps.
+- `SL_SCRCPY_MAX_FPS` sets `max_fps`, for example `30` to cap the rate at 30
+  frames per second.
+
+Start the daemon with them set, for example
+`SL_SCRCPY_BIT_RATE=16000000 stacklinux daemon`. The daemon writes the server
+arguments it used to `input.log` in the instance folder, so you can check that
+the setting arrived. A higher bit rate makes a busy screen look cleaner. A lower
+value, or a frame cap, makes the guest encoder do less work and the host decode
+lighter.
+
 ## Fast mode (waydroid)
 
 Waydroid runs Android in a Linux container and shares the host kernel and GPU.
