@@ -53,6 +53,23 @@ jobs:
       - name: Build the .deb
         run: bash scripts/package-deb.sh --version "$VERSION"
 
+      - name: Install the .deb in a clean Debian 12 container
+        run: |
+          set -euo pipefail
+          docker run --rm -e VERSION="$VERSION" -v "$PWD/dist:/dist:ro" debian:12 bash -lc '
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends "/dist/StackLinux-$VERSION-amd64.deb"
+            test -x /usr/bin/stacklinux
+            test -f /usr/share/applications/stacklinux.desktop
+            test -f /usr/share/icons/hicolor/256x256/apps/stacklinux.png
+            test -d /opt/stacklinux
+            echo "--- dpkg says:"
+            dpkg -s stacklinux | sed -n "1,12p"
+            echo "--- first run copies the tree and runs host-check:"
+            stacklinux host-check 2>&1 | tail -20
+          '
+
       - name: Build the .rpm
         run: bash scripts/package-rpm.sh --version "$VERSION"
 
