@@ -5,6 +5,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: `scripts/stream-summary.py <daemon.log>` reads a daemon log and
+  prints the stall count, the total and longest stall, the encoded and decoded
+  rates, and the share of stream time spent stalled. README "Display
+  benchmark" explains the tool and records the boot check 204 result.
+
 - Changed: the daemon logs one line when the video stream stalls (no decoded
   frame for more than 500 ms) and one line when frames come back, with the
   length of the pause. The old repeating "stream idle" line every 2 s is gone.

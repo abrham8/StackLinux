@@ -436,10 +436,19 @@ back:
 [beta] stream resumed after 4105 ms (frame_seq=207)
 ```
 
+The stall line is written as soon as the gap passes 500 ms, so its number is
+near 500. The real length of the gap is on the matching "stream resumed" line
+with the same `frame_seq`.
+
 A stall during boot is normal: the guest changes its screen while the boot
 animation and the launcher replace each other, so the encoder sends nothing for
 a moment. A stall while an app is on screen is worth a bug report, with these
 lines and the frame rates next to them.
+
+To read a whole daemon log, run `python3 scripts/stream-summary.py daemon.log`.
+It pairs every stall with its resume and prints the count, the total and the
+longest stall, the encoded and decoded rates from the stats line, and the share
+of the stream time spent stalled.
 
 ### Measured result (2026-12-31, GitHub Actions, KVM, 1024x768)
 
@@ -456,6 +465,12 @@ boot, and the earlier measurement (guest 49.2 fps, daemon 37.7 fps) came from
 a stream that kept stalling. The guest now boots with `audit=0`, so a boot does
 not turn into an audit storm. The remaining gap is about 2%, and the guest
 picture rate follows the 60 Hz display.
+
+In boot check 204 the same 10 s scrolling window measured 58.7 fps in the guest
+(587 frames) and 52.3 fps in the daemon. That log had 10 stall and resume
+pairs, 11581 ms in total, the longest 4268 ms (frame_seq=190). The pairs came
+at frame_seq 101 to 392, while the boot screen and the launcher changed. This
+is what the new log lines were added to show.
 
 ### Tune the video stream
 
