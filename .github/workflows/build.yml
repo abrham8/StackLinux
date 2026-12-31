@@ -100,6 +100,9 @@ jobs:
       - name: Packaged beta smoke test
         run: bash scripts/test-package-beta.sh
 
+      - name: Linux package scripts dry run
+        run: bash scripts/test-package-linux.sh --dry-run
+
       - name: Beta release matches README
         if: github.event_name == 'push'
         env:
