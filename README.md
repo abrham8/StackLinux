@@ -9,20 +9,22 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.19**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.19-beta>
+The current beta is **StackLinux beta 0.1.20**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.20-beta>
 
-This beta carries Linux packages: a `.deb`, an `.rpm` and an Arch `PKGBUILD`,
-next to the AppImage and the tarball. The checks install the `.deb` in a clean
-Debian 12 container and the `.rpm` in a clean Fedora 41 container, then run the
-app once. Both pass. Stopping a stream is still fast (about 10 ms), and you can
-pick the default size of a game window in launcher Settings.
+This beta fixes a boot failure and adds a stream log line. With SELinux
+permissive the guest used to log every denial to the serial console, and on a
+slow host that could overflow the audit backlog and reboot the guest during
+boot. The guest now boots with `audit=0`, and two boot checks pass. The daemon
+also writes one `stream stats` line per stream. It still carries the Linux
+packages: a `.deb`, an `.rpm` and an Arch `PKGBUILD`, next to the AppImage and
+the tarball.
 
-**AppImage.** Download `StackLinux-v0.1.19-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.20-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `20d0bef6e21a65048bdc067d9cd83f80a45d1a649bc2df6454dfa4e6e6ae2d24`
+SHA-256: `c6a81cfcc4313e85e6117aa99e60b6d462603261994d52128672d519be7ab182`
 
 **Tarball.** Download `stacklinux-beta-20261231.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
@@ -30,19 +32,19 @@ setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `6fd95027b7986d1c11b24b4fdf948238bf37680e3b3c2e097e1a3d160bd4e186`
+SHA-256: `4414e95ccb9623e26ef09ab2923fa2e6fd7fd43c0e2f17b18e68d7cbe443bb0b`
 
 **Linux packages.** The beta release also carries a `.deb`, an `.rpm` and an
 Arch `PKGBUILD`, built from the same staged app tree as the AppImage:
 
-- `StackLinux-v0.1.19-beta-amd64.deb` (96,313,512 bytes)
-  SHA-256: `67efeaf6848e912760dc100dfdadb54ce0965072c0f98cccbcb3d8f520aab896`
-- `StackLinux-v0.1.19-beta-1.x86_64.rpm` (131,128,718 bytes)
-  SHA-256: `20595e008f7d9a623d607fbccb39e288930cbf9f9a774cf08959260b665e664d`
-- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.19-beta-x86_64.tar.gz`
-  (131,504,385 bytes) as its source
-  SHA-256: `f7461c5f753edcb5fa1d80bb7302050b5fc9da8597a800b3e0cbcf5c6cf04b5a`
-  and `15699f689ba47d0ac10842b759f2123c270fca723bac28e8bbf2fafde422108d`
+- `StackLinux-v0.1.20-beta-amd64.deb` (96,315,322 bytes)
+  SHA-256: `f1d389cdf97e91d2989717c80c14bea5c144b631e256bc43749f4fa8850af946`
+- `StackLinux-v0.1.20-beta-1.x86_64.rpm` (131,129,860 bytes)
+  SHA-256: `3b046946450cc99ca11ce49acc9f4c60bdfd864c609448ff33840928b93f44f3`
+- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.20-beta-x86_64.tar.gz`
+  (131,517,952 bytes) as its source
+  SHA-256: `db33d0f81653d659be254b263d6f518c5b9f2fc4fc80b1ac27bd5d2578f3b0f5`
+  and `a352a7018ffa6e8059a714fee6f31e1c846a8d2dcf0bdb8176070cf903009107`
 
 The `Linux packages` workflow builds them from the same staged app tree as the
 AppImage. Each run leaves them as the `stacklinux-linux-packages` artifact and
@@ -94,7 +96,7 @@ Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.19-beta  # one tag
+bash scripts/check-release.sh v0.1.20-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
