@@ -87,6 +87,13 @@ fi
 [[ "$package_output" == *"PASS: plan is complete"* ]] || fail "package beta dry-run output"
 pass "test-package-beta --dry-run"
 
+if ! linux_package_output="$(bash "$ROOT/scripts/test-package-linux.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$linux_package_output" >&2
+  fail "linux package dry-run"
+fi
+[[ "$linux_package_output" == *"PASS: plan is complete"* ]] || fail "linux package dry-run output"
+pass "test-package-linux --dry-run"
+
 if ! houdini_output="$(bash "$ROOT/scripts/test-install-houdini.sh" --dry-run 2>&1)"; then
   fail "houdini install dry-run"
 fi
