@@ -51,13 +51,13 @@ jobs:
         run: bash scripts/package-appimage.sh --keep --version "$VERSION"
 
       - name: Build the .deb
-        run: bash scripts/package-deb.sh --tree dist/appimage-work/StackLinux.AppDir/payload --version "$VERSION"
+        run: bash scripts/package-deb.sh --version "$VERSION"
 
       - name: Build the .rpm
-        run: bash scripts/package-rpm.sh --tree dist/appimage-work/StackLinux.AppDir/payload --version "$VERSION"
+        run: bash scripts/package-rpm.sh --version "$VERSION"
 
       - name: Write the Arch PKGBUILD
-        run: bash scripts/package-arch.sh --tree dist/appimage-work/StackLinux.AppDir/payload --version "$VERSION"
+        run: bash scripts/package-arch.sh --version "$VERSION"
 
       - name: Print the files, sizes and SHA-256 sums
         run: |
