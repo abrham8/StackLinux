@@ -2031,6 +2031,23 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
            " (frame_seq=" + std::to_string((unsigned long long)I->fseq) +
            ", avg_frame_ms=" + std::to_string((long)I->avg_frame_ms) + ")");
   }
+  // Drain the decoder pipe briefly before stopping ffmpeg. Once the loop below
+  // stops reading, a frame that ffmpeg still writes fills the 64 KB pipe and its
+  // write() blocks, so it never acts on SIGTERM: run 197 showed that as the full
+  // 5 s wait and then SIGKILL on every stop. Reading the pipe empty lets ffmpeg
+  // finish the write, see the signal and exit by itself.
+  {
+    char drain[65536];
+    int fl = fcntl(out_pipe[0], F_GETFL, 0);
+    if (fl >= 0) fcntl(out_pipe[0], F_SETFL, fl | O_NONBLOCK);
+    int64_t drain_end = wall_ms() + 500;
+    while (wall_ms() < drain_end) {
+      ssize_t d = read(out_pipe[0], drain, sizeof(drain));
+      if (d > 0) continue;
+      if (d < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { usleep(5 * 1000); continue; }
+      break;
+    }
+  }
   stop_writer = true;
   close(in_pipe[1]);
   if (!child_reaped) {
