@@ -5,6 +5,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: the daemon now logs "stream idle" every 2 s while the video stream is
+  up but sends no frame, with the frame counter and the average frame time. Boot
+  check 193 showed a frozen frame counter and no log line at all, so this line
+  shows where the stream thread was when the frames stopped.
 - Added: each instance now has its own MAC address, derived from its instance
   id. Before, every instance shared QEMU's default card address.
 - Changed: the boot check preflight no longer rejects AMD hosts. It prints a
