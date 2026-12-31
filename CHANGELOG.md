@@ -5,6 +5,9 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Docs: README "Display benchmark" records the measured 2026-12-31 result on CI
+  (guest 57.0 fps, daemon 55.8 fps over the same 10 s window, 97.9% delivered,
+  boot 26022 ms) and explains the earlier gap as boot-time audit stalls.
 - Fixed: the guest kernel boots with `audit=0`. With SELinux permissive the
   image logged every denial to the serial console. On a slow host those lines
   kept `logd.auditd` in `console_unlock` long enough for a soft lockup, the

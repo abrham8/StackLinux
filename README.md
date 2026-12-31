@@ -426,6 +426,22 @@ CPU time in the benchmark report. When the packet rate is below the guest rate,
 the guest encoder drops frames: the guest is too slow, or the video bit rate
 and frame rate in the scrcpy start arguments are too low.
 
+### Measured result (2026-12-31, GitHub Actions, KVM, 1024x768)
+
+The guest display refresh is 60 Hz. In boot check 202 a scrolling Settings list
+measured 57.0 fps in the guest (`dumpsys gfxinfo`) and the daemon published
+55.8 fps over the same 10 s window: the host keeps up with the guest and
+delivers 97.9% of its frames. The whole stream was 1001 encoded packets,
+3116953 bytes and 995 decoded frames in 42064 ms, and the instance booted to a
+running adb in 26022 ms.
+
+Before that run the guest booted with the kernel audit log on. SELinux
+denials flooded the serial console, the guest soft-locked and rebooted during
+boot, and the earlier measurement (guest 49.2 fps, daemon 37.7 fps) came from
+a stream that kept stalling. The guest now boots with `audit=0`, so a boot does
+not turn into an audit storm. The remaining gap is about 2%, and the guest
+picture rate follows the 60 Hz display.
+
 ## Fast mode (waydroid)
 
 Waydroid runs Android in a Linux container and shares the host kernel and GPU.
