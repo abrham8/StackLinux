@@ -1,0 +1,81 @@
+name: Linux packages
+
+# Builds the .deb, the .rpm and the Arch PKGBUILD from the same staged app tree
+# the AppImage uses. The Android image is not inside; the app downloads it on
+# first use. The version comes from the input, or from the first "## vX"
+# heading in CHANGELOG.md, the same rule appimage.yml uses.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to pack (for example v0.1.18-beta). Empty = first CHANGELOG heading"
+        required: false
+        default: ""
+
+jobs:
+  packages:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl python3 \
+            libx11-dev libxt-dev libxext-dev libxft-dev libfontconfig1-dev libfreetype-dev \
+            ffmpeg xvfb xdotool x11-xkb-utils x11-apps imagemagick \
+            p7zip-full squashfs-tools rpm dpkg-dev
+
+      - name: Install StackLinux without the Android image
+        env:
+          STACKLINUX_BUNDLE_TOOLCHAIN: "1"
+        run: bash scripts/install.sh --skip-image
+
+      - name: Pick the version
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then
+            VERSION="$(sed -n 's/^## v\([^ ]*\).*/v\1/p' CHANGELOG.md | head -1)"
+          fi
+          [ -n "$VERSION" ] || { echo "no version in CHANGELOG.md"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Dry run the package scripts
+        run: bash scripts/test-package-linux.sh --dry-run
+
+      - name: Stage the app tree with the AppImage
+        run: bash scripts/package-appimage.sh --keep --version "$VERSION"
+
+      - name: Build the .deb
+        run: bash scripts/package-deb.sh --tree dist/appimage-work/StackLinux.AppDir/payload --version "$VERSION"
+
+      - name: Build the .rpm
+        run: bash scripts/package-rpm.sh --tree dist/appimage-work/StackLinux.AppDir/payload --version "$VERSION"
+
+      - name: Write the Arch PKGBUILD
+        run: bash scripts/package-arch.sh --tree dist/appimage-work/StackLinux.AppDir/payload --version "$VERSION"
+
+      - name: Print the files, sizes and SHA-256 sums
+        run: |
+          set -euo pipefail
+          for f in dist/StackLinux-*.deb dist/StackLinux-*.rpm dist/PKGBUILD dist/stacklinux-*-x86_64.tar.gz; do
+            [ -f "$f" ] || continue
+            echo "$(basename "$f") $(stat -c %s "$f") bytes $(sha256sum "$f" | awk '{print $1}')"
+          done
+          ls -l dist/StackLinux-*.deb dist/StackLinux-*.rpm dist/PKGBUILD dist/stacklinux-*-x86_64.tar.gz
+          sha256sum dist/StackLinux-*.deb dist/StackLinux-*.rpm dist/PKGBUILD dist/stacklinux-*-x86_64.tar.gz
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: stacklinux-linux-packages
+          path: |
+            dist/StackLinux-*.deb
+            dist/StackLinux-*.rpm
+            dist/PKGBUILD
+            dist/stacklinux-*-x86_64.tar.gz
+          if-no-files-found: error
