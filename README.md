@@ -9,32 +9,34 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.17**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.17-beta>
+The current beta is **StackLinux beta 0.1.18**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.18-beta>
 
-You can pick the default size of a game window in launcher Settings (Small,
-Medium or Large), and `scripts/check-arm64.sh` checks that a guest can run
-arm64-only games. The check now passes on a real guest.
+Stopping a stream is fast now: the decoder stops in about 10 ms and never
+hangs. The idle-boot and console-stall checks also stop a bad run by
+themselves. You can pick the default size of a game window in launcher
+Settings (Small, Medium or Large), and `scripts/check-arm64.sh` checks that
+a guest can run arm64-only games. The check now passes on a real guest.
 
-**AppImage.** Download `StackLinux-v0.1.17-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.18-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `34950998a96285e56e561803164b0045a6b3bd41bfa2285a505f5846d2f810b2`
+SHA-256: `95cdb6c951da32e6a9e036c47c122bfc5199dbeb3e1e5c71bdf479a852b1c31b`
 
-**Tarball.** Download `stacklinux-beta-20261230.tar.gz`, unpack it and follow
+**Tarball.** Download `stacklinux-beta-20261231.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
 setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `cf7bf95ea0a117be74b2b6a71f55d0345072b8553c023ab26353a4b2ee119c7f`
+SHA-256: `2cda32be2553fec50bc638fefaea73151f599a2caae15f37046d0d8f98d1de32`
 
 Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.17-beta  # one tag
+bash scripts/check-release.sh v0.1.18-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
