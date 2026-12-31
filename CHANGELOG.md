@@ -5,6 +5,9 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: the boot check now stops the boot step early when qemu uses almost no
+  CPU for 15 minutes. Boot check 194 spent 78 minutes on a stalled guest and
+  left no time for a fresh host; the retry workflow now gets a new attempt.
 - Added: the daemon now logs "stream idle" every 2 s while the video stream is
   up but sends no frame, with the frame counter and the average frame time. Boot
   check 193 showed a frozen frame counter and no log line at all, so this line

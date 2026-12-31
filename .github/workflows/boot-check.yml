@@ -274,10 +274,38 @@ jobs:
           DEADLINE=$(( $(date +%s) + ${BOOT_MINUTES:-75} * 60 ))
           STATE=starting
           TICKS=0
+          # A wedged guest never boots, but it holds the whole boot budget, so
+          # the retry workflow has no time left for a fresh host (run 194
+          # attempt 1 spent 78 minutes on a guest that never came up). A guest
+          # that is really booting burns qemu CPU, a wedged one sits near zero,
+          # so watch qemu's own CPU time and stop after 15 idle minutes.
+          STALL_S=900
+          IDLE_TICKS=0
+          LAST_TICKS=""
           while [ "$(date +%s)" -lt "$DEADLINE" ]; do
             BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
             STATE="$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("instance",{}).get("state",""))' 2>/dev/null || true)"
-            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true)"
+            QPID="$(pgrep -n -x qemu-system-x86_64 2>/dev/null || true)"
+            QT=""
+            if [ -n "${QPID:-}" ] && [ -r "/proc/$QPID/stat" ]; then
+              QT="$(awk '{print $14+$15}' "/proc/$QPID/stat" 2>/dev/null || true)"
+            fi
+            DT=""
+            if [ -n "${QT:-}" ] && [ -n "${LAST_TICKS:-}" ]; then DT=$((QT - LAST_TICKS)); fi
+            if [ -n "${QT:-}" ]; then LAST_TICKS="$QT"; fi
+            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true) cpu_ticks_delta=${DT:-na} idle=${IDLE_TICKS}"
+            if [ "$STATE" = starting ] && [ -n "${DT:-}" ]; then
+              if [ "$DT" -lt 50 ]; then IDLE_TICKS=$((IDLE_TICKS + 1)); else IDLE_TICKS=0; fi
+              if [ $((IDLE_TICKS * 10)) -ge "$STALL_S" ]; then
+                echo "boot stalled: qemu used almost no CPU for $((IDLE_TICKS * 10)) s, so this guest is not booting."
+                echo "stopping the attempt here so the retry workflow can use a new host."
+                ps -o pid,stat,%cpu,etime,cmd -C qemu-system-x86_64 2>/dev/null || echo "no qemu process"
+                tail -20 logs/daemon.out 2>/dev/null || true
+                curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance.json || true
+                curl -fsS -m 15 -X POST http://127.0.0.1:19400/api/instances/beta/stop || true
+                exit 1
+              fi
+            fi
             if [ "$STATE" = online ]; then break; fi
             if [ "$STATE" = error ]; then echo "$BODY"; break; fi
             # A guest that sits in "starting" with qemu alive but idle showed up
