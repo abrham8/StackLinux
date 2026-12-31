@@ -408,6 +408,24 @@ the sample duration and daemon port. Compare software thread settings with,
 for example,
 `SL_DECODE=software SL_FFMPEG_THREADS=1 sh scripts/bench-display.sh`.
 
+When a stream ends, the daemon writes one line to its log:
+
+```
+[beta] stream stats: 1180 encoded packets, 9420800 bytes, 940 decoded frames in 20041 ms
+```
+
+The two ends of the pipeline are in that line. Encoded packets are the H.264
+frames the guest encoder (scrcpy) sent over the video socket. Bytes is their
+total size. Decoded frames are the full pictures ffmpeg turned into frames that
+the daemon published. Divide each number by the time in ms and multiply by 1000
+to get a rate. Use the guest rate from `dumpsys gfxinfo <package>` to compare.
+
+When the packet rate is near the guest rate and the decoded rate is lower, the
+daemon decode loop loses frames: check `SL_FFMPEG_THREADS`, `SL_DECODE` and the
+CPU time in the benchmark report. When the packet rate is below the guest rate,
+the guest encoder drops frames: the guest is too slow, or the video bit rate
+and frame rate in the scrcpy start arguments are too low.
+
 ## Fast mode (waydroid)
 
 Waydroid runs Android in a Linux container and shares the host kernel and GPU.
