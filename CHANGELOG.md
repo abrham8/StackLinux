@@ -5,6 +5,9 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Changed: the boot check now fails its boot step after 45 minutes even on a
+  wedged host, so the retry workflow gets a fresh runner sooner. Runs 195 and
+  198 each held a host for the full 75 minute boot budget.
 - Fixed: stopping an instance waited the full 5 s for ffmpeg and then killed it,
   because ffmpeg sat in a blocked write to the frame pipe that nobody read any
   more (boot check 197 logged this on every stop). The stream teardown now reads
