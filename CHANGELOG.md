@@ -5,6 +5,12 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the boot check watched the wrong console log for the stall test. It read
+  `serial-console.log`, which the daemon never writes (it writes `serial.log`), so
+  the console size stayed `na` and the 25 minute silence abort could never fire.
+  Runs 198 and 199 each sat in the boot step with qemu busy and no output. The
+  test now reads `serial.log`, counts a missing file as zero bytes, and aborts
+  after 15 minutes with no new console byte.
 - Changed: the boot check now waits 30 minutes for Android to boot by default
   (it was 75). A boot on a KVM host takes about 25 s, so a stalled host no
   longer keeps the retry waiting. Pass boot_minutes to wait longer.

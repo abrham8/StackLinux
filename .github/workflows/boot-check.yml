@@ -291,8 +291,13 @@ jobs:
           # and 197 sat an hour in this step with qemu burning CPU, so the test
           # above never fired. A guest that still boots prints on the serial
           # console; 25 minutes with no new byte there means the boot stopped.
-          CONSOLE_LOG="data/instances/beta/serial-console.log"
-          CONSOLE_STALL_S=1500
+          # The daemon writes the guest console to serial.log (main.cpp appends
+          # to run_dir()/serial.log). The old name here, serial-console.log, never
+          # existed, so console_bytes stayed "na" and the silence test below could
+          # never fire: runs 198 and 199 each sat in the boot step with qemu busy
+          # and nothing printed.
+          CONSOLE_LOG="data/instances/beta/serial.log"
+          CONSOLE_STALL_S=900
           SILENT_TICKS=0
           LAST_CBYTES=""
           stop_stalled() {
@@ -315,10 +320,13 @@ jobs:
             DT=""
             if [ -n "${QT:-}" ] && [ -n "${LAST_TICKS:-}" ]; then DT=$((QT - LAST_TICKS)); fi
             if [ -n "${QT:-}" ]; then LAST_TICKS="$QT"; fi
-            CBYTES=""
-            if [ -r "$CONSOLE_LOG" ]; then CBYTES="$(stat -c %s "$CONSOLE_LOG" 2>/dev/null || true)"; fi
-            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true) cpu_ticks_delta=${DT:-na} idle=${IDLE_TICKS} console_bytes=${CBYTES:-na} silent=${SILENT_TICKS}"
-            if [ "$STATE" = starting ] && [ -n "${CBYTES:-}" ] && [ "${CBYTES:-0}" -gt 0 ]; then
+            # A missing console log counts as zero bytes, so a guest that never
+            # prints anything at all also trips the silence test.
+            CBYTES=0
+            if [ -r "$CONSOLE_LOG" ]; then CBYTES="$(stat -c %s "$CONSOLE_LOG" 2>/dev/null || echo 0)"; fi
+            case "${CBYTES:-}" in ''|*[!0-9]*) CBYTES=0 ;; esac
+            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true) cpu_ticks_delta=${DT:-na} idle=${IDLE_TICKS} console_bytes=${CBYTES} silent=${SILENT_TICKS}"
+            if [ "$STATE" = starting ]; then
               if [ -n "${LAST_CBYTES:-}" ]; then
                 if [ "$CBYTES" -gt "$LAST_CBYTES" ]; then SILENT_TICKS=0; else SILENT_TICKS=$((SILENT_TICKS + 1)); fi
               fi
@@ -331,7 +339,7 @@ jobs:
               fi
             fi
             if [ "$STATE" = starting ] && [ $((SILENT_TICKS * 10)) -ge "$CONSOLE_STALL_S" ]; then
-              stop_stalled "boot stalled: the guest console printed nothing new for $((SILENT_TICKS * 10)) s (console_bytes=${CBYTES:-na}), so this boot is not moving."
+              stop_stalled "boot stalled: the guest console printed nothing new for $((SILENT_TICKS * 10)) s (console_bytes=${CBYTES}), so this boot is not moving."
             fi
             if [ "$STATE" = online ]; then break; fi
             if [ "$STATE" = error ]; then echo "$BODY"; break; fi
