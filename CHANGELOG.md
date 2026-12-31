@@ -5,6 +5,12 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the guest kernel boots with `audit=0`. With SELinux permissive the
+  image logged every denial to the serial console. On a slow host those lines
+  kept `logd.auditd` in `console_unlock` long enough for a soft lockup, the
+  audit backlog overflowed and `audit_panic` rebooted the guest during boot.
+  The host then never got an adb link. Boot check 201 lost all three attempts
+  that way.
 - Added: the daemon writes one `stream stats` line when a video stream ends. It
   holds the number of H.264 packets the guest encoded, their total bytes, the
   number of frames the daemon decoded, and the session length. Boot check 200

@@ -1068,9 +1068,15 @@ static void boot_flow(Instance* I) {
   std::string guest_size = renderer == "software"
                                ? "1024x768"
                                : std::to_string(I->width) + "x" + std::to_string(I->height);
+  // audit=0 turns kernel auditing off. The image runs SELinux permissive, so
+  // every denial was logged to the serial console. Boot check 201 (2026-12-31)
+  // showed the cost: thousands of avc lines pushed logd.auditd into
+  // console_unlock for a full soft lockup, the audit backlog overflowed, and
+  // audit_panic rebooted the guest in the middle of boot. The host then waited
+  // for an adb link that never came back until the 15 minute budget ran out.
   std::string append = "root=/dev/ram0 androidboot.hardware=android_x86_64 SRC= DATA=vda SETUPWIZARD=0 "
                        "console=ttyS0 androidboot.console=ttyS0 loglevel=6 qemu=1 GRALLOC=gbm HWC=drm "
-                       "androidboot.selinux=permissive " +
+                       "androidboot.selinux=permissive audit=0 " +
                        std::string(renderer == "software" ? "vga=789 " : "vga=788 ") +
                        guest_size;
   // Extra guest kernel parameters for a diagnosis run: SL_EXTRA_APPEND="loglevel=8".
