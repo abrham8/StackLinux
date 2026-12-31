@@ -128,7 +128,7 @@ install -Dm644 "$WORK/files/stacklinux.png" %{buildroot}/usr/share/icons/hicolor
 /usr/share/icons/hicolor/256x256/apps/stacklinux.png
 EOF
 
-NAME="StackLinux-$VERSION-${RELEASE}.x86_64.rpm"
+NAME="StackLinux-$VERSION-1.x86_64.rpm"
 [ -n "$OUTPUT" ] || OUTPUT="$DIST/$NAME"
 
 say "build $OUTPUT"
