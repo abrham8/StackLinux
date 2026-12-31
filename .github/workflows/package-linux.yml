@@ -80,6 +80,27 @@ jobs:
       - name: Build the .rpm
         run: bash scripts/package-rpm.sh --version "$VERSION"
 
+      - name: Install the .rpm in a clean Fedora container
+        run: |
+          set -euo pipefail
+          DOCKER=docker
+          docker info >/dev/null 2>&1 || DOCKER="sudo docker"
+          $DOCKER run --rm -e VERSION="$VERSION" -v "$PWD/dist:/dist:ro" fedora:41 bash -lc '
+            set -euo pipefail
+            echo "--- fedora: $(cat /etc/fedora-release)"
+            dnf install -y "/dist/StackLinux-$VERSION-1.x86_64.rpm"
+            echo "--- install done"
+            test -x /usr/bin/stacklinux
+            test -f /usr/share/applications/stacklinux.desktop
+            test -f /usr/share/icons/hicolor/256x256/apps/stacklinux.png
+            test -d /opt/stacklinux
+            echo "--- rpm says:"
+            rpm -qi stacklinux | sed -n "1,10p"
+            echo "--- first run copies the tree and runs host-check:"
+            stacklinux host-check 2>&1 | tail -20 || true
+            echo "--- first run done"
+          '
+
       - name: Write the Arch PKGBUILD
         run: bash scripts/package-arch.sh --version "$VERSION"
 
