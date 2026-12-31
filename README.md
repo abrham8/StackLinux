@@ -32,6 +32,50 @@ glibc 2.35, the same as the AppImage.
 
 SHA-256: `2cda32be2553fec50bc638fefaea73151f599a2caae15f37046d0d8f98d1de32`
 
+**Linux packages.** The `Linux packages` workflow builds a `.deb`, an `.rpm`
+and an Arch `PKGBUILD` from the same staged app tree as the AppImage. Each run
+leaves them as the `stacklinux-linux-packages` artifact and prints the file
+name, size and SHA-256 sum. The package installs the app under
+`/opt/stacklinux`, adds the `stacklinux` command, a desktop entry and an icon.
+On first run the app copies itself to `~/.local/share/stacklinux/package/`
+so the user can write logs and data. The Android image is not in the package:
+the app downloads it on first run, same as the AppImage.
+
+- `.deb` (Debian, Ubuntu): `sudo apt install ./StackLinux-<version>-amd64.deb`
+- `.rpm` (Fedora, openSUSE): `sudo dnf install ./StackLinux-<version>-1.x86_64.rpm`
+- Arch: take `PKGBUILD` and the `stacklinux-<version>-x86_64.tar.gz` source
+  tarball from the artifact, put both in one folder, then run
+  `makepkg -si`. `makepkg` is not on the Ubuntu runner, so the workflow does
+  not build an Arch package file.
+
+The `.deb` `Depends` line lists only libraries the bundle does not carry. The
+package carries QEMU, Xvfb and the X11 libraries, so `libx11-6` and
+`qemu-system-x86` are not listed.
+
+Start it from the desktop menu or with:
+
+```sh
+stacklinux              # launcher
+stacklinux daemon       # daemon in the foreground
+stacklinux verify       # full check: boot, frame rate, own window
+stacklinux host-check   # machine check report
+stacklinux shell CMD    # run a command inside the app tree
+```
+
+To build them locally:
+
+```sh
+bash scripts/package-deb.sh              # dist/StackLinux-<version>-amd64.deb
+bash scripts/package-rpm.sh              # dist/StackLinux-<version>-1.x86_64.rpm
+bash scripts/package-arch.sh             # dist/PKGBUILD + source tarball
+bash scripts/test-package-linux.sh --dry-run
+```
+
+Each script takes the staged tree from `scripts/package-appimage.sh` by
+default, or `--tree DIR` to use a staged tree you already have. To attach a
+finished run to a release, run the `Attach Linux packages` workflow with the
+run id and the tag.
+
 Check that this download section matches the real release and the file:
 
 ```sh
@@ -406,6 +450,8 @@ docker run -d --name redroid --privileged \
 - `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096; frame rate is measured after a warm-up, `--bench <seconds>` default 10).
 - `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
 - `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256); `--dry-run` and `--asset <file>` supported.
+- `scripts/package-deb.sh`, `scripts/package-rpm.sh`, `scripts/package-arch.sh` - build Linux packages from the staged AppImage tree.
+- `scripts/test-package-linux.sh` - check the Linux package scripts; supports `--dry-run`.
 - `scripts/setup.sh` — rootless setup and build.
 - `scripts/beta-demo.sh` — one-command demo.
 - `scripts/start-xvfb.sh` — starts a virtual X display when there is no desktop.
@@ -601,7 +647,7 @@ to check when the error still comes back:
 - `adb shell cat /proc/cpuinfo | head -3` must show `GenuineIntel`.
 - `grep -o '\-cpu [^ ]*' data/instances/<id>/qemu.cmd` shows the model that the
   daemon used. `STACKLINUX_QEMU_CPU` overrides it: set it before you start the
-daemon, for example `STACKLINUX_QEMU_CPU=Skylake-Client bash bin/stacklinuxd`.
+  daemon, for example `STACKLINUX_QEMU_CPU=Skylake-Client bash bin/stacklinuxd`.
 
 Under KVM the daemon keeps the host CPU, and only when the host is a real
 Intel CPU. On an AMD host it uses an Intel model too.
