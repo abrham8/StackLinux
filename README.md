@@ -428,6 +428,19 @@ CPU time in the benchmark report. When the packet rate is below the guest rate,
 the guest encoder drops frames: the guest is too slow, or the video bit rate
 and frame rate in the scrcpy start arguments are too low.
 
+The daemon also writes one line when the stream stalls and one when it comes
+back:
+
+```
+[beta] stream stalled: no decoded frame for 2102 ms (frame_seq=188 avg_frame_ms=113)
+[beta] stream resumed after 4105 ms (frame_seq=207)
+```
+
+A stall during boot is normal: the guest changes its screen while the boot
+animation and the launcher replace each other, so the encoder sends nothing for
+a moment. A stall while an app is on screen is worth a bug report, with these
+lines and the frame rates next to them.
+
 ### Measured result (2026-12-31, GitHub Actions, KVM, 1024x768)
 
 The guest display refresh is 60 Hz. In boot check 202 a scrolling Settings list

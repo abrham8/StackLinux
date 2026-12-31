@@ -5,6 +5,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Changed: the daemon logs one line when the video stream stalls (no decoded
+  frame for more than 500 ms) and one line when frames come back, with the
+  length of the pause. The old repeating "stream idle" line every 2 s is gone.
+
 - Added: two environment variables tune the video stream without a rebuild.
   `SL_SCRCPY_BIT_RATE` sets the scrcpy `video_bit_rate` server argument and
   `SL_SCRCPY_MAX_FPS` sets `max_fps`. Both are opt-in, so the defaults do not

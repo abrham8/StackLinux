@@ -1947,10 +1947,11 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   // A stream that keeps the loop alive without a frame used to leave no trace:
   // boot check 193 ended with frame_seq frozen at 99 and no log line, so there
   // was no way to tell a stalled guest encoder from a blocked daemon thread.
-  // Log every 2 s while no frame arrives; the gaps in this line show where the
-  // thread was when the frames stopped.
+  // Now one line marks where a stall starts and one marks where frames come
+  // back, so the log shows how long each pause was instead of a repeating line.
   int64_t idle_log_ms = wall_ms();
   const int64_t stats_t0 = idle_log_ms;
+  int64_t stall_logged_ms = 0;  // time of the last frame before a logged stall
   unsigned long long decoded_frames = 0;
   int64_t first_frame_ms = 0;
   bool first = true;
@@ -1983,9 +1984,9 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
         if (limit < 5000) limit = 5000;
         if (limit > 30000) limit = 30000;
         if (wall_ms() - last_ms > limit) { why = "scrcpy video stream stalled"; break; }
-        if (wall_ms() - idle_log_ms > 2000) {
-          idle_log_ms = wall_ms();
-          logmsg("[" + I->id + "] stream idle: no decoded frame for " +
+        if (stall_logged_ms == 0 && wall_ms() - last_ms > 500) {
+          stall_logged_ms = last_ms;
+          logmsg("[" + I->id + "] stream stalled: no decoded frame for " +
                  std::to_string((long)(wall_ms() - last_ms)) + " ms (frame_seq=" +
                  std::to_string((unsigned long long)I->fseq) + " avg_frame_ms=" +
                  std::to_string((long)I->avg_frame_ms) + ")");
@@ -2008,6 +2009,12 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     if (got < frame_size) continue;
     got = 0;
     int64_t now = wall_ms();
+    if (stall_logged_ms != 0) {
+      logmsg("[" + I->id + "] stream resumed after " + std::to_string((long)(now - stall_logged_ms)) +
+             " ms (frame_seq=" + std::to_string((unsigned long long)I->fseq) + ")");
+      stall_logged_ms = 0;
+      idle_log_ms = now;
+    }
     {
       std::lock_guard<std::mutex> lk(I->frame_mu);
       I->rgba.swap(frame_buf);
