@@ -282,6 +282,23 @@ jobs:
           STALL_S=900
           IDLE_TICKS=0
           LAST_TICKS=""
+          # A second stall test for a busy qemu that is not booting. Runs 195
+          # and 197 sat an hour in this step with qemu burning CPU, so the test
+          # above never fired. A guest that still boots prints on the serial
+          # console; 25 minutes with no new byte there means the boot stopped.
+          CONSOLE_LOG="data/instances/beta/serial-console.log"
+          CONSOLE_STALL_S=1500
+          SILENT_TICKS=0
+          LAST_CBYTES=""
+          stop_stalled() {
+            echo "$1"
+            echo "stopping the attempt here so the retry workflow can use a new host."
+            ps -o pid,stat,%cpu,etime,cmd -C qemu-system-x86_64 2>/dev/null || echo "no qemu process"
+            tail -20 logs/daemon.out 2>/dev/null || true
+            curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance.json || true
+            curl -fsS -m 15 -X POST http://127.0.0.1:19400/api/instances/beta/stop || true
+            exit 1
+          }
           while [ "$(date +%s)" -lt "$DEADLINE" ]; do
             BODY="$(curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta || true)"
             STATE="$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("instance",{}).get("state",""))' 2>/dev/null || true)"
@@ -293,18 +310,23 @@ jobs:
             DT=""
             if [ -n "${QT:-}" ] && [ -n "${LAST_TICKS:-}" ]; then DT=$((QT - LAST_TICKS)); fi
             if [ -n "${QT:-}" ]; then LAST_TICKS="$QT"; fi
-            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true) cpu_ticks_delta=${DT:-na} idle=${IDLE_TICKS}"
+            CBYTES=""
+            if [ -r "$CONSOLE_LOG" ]; then CBYTES="$(stat -c %s "$CONSOLE_LOG" 2>/dev/null || true)"; fi
+            echo "state=${STATE:-unknown} $(date -u +%H:%M:%S) qemu_cpu=$(ps -C qemu-system-x86_64 -o %cpu= | tr -d ' ' || true) cpu_ticks_delta=${DT:-na} idle=${IDLE_TICKS} console_bytes=${CBYTES:-na} silent=${SILENT_TICKS}"
+            if [ "$STATE" = starting ] && [ -n "${CBYTES:-}" ] && [ "${CBYTES:-0}" -gt 0 ]; then
+              if [ -n "${LAST_CBYTES:-}" ]; then
+                if [ "$CBYTES" -gt "$LAST_CBYTES" ]; then SILENT_TICKS=0; else SILENT_TICKS=$((SILENT_TICKS + 1)); fi
+              fi
+              LAST_CBYTES="$CBYTES"
+            fi
             if [ "$STATE" = starting ] && [ -n "${DT:-}" ]; then
               if [ "$DT" -lt 50 ]; then IDLE_TICKS=$((IDLE_TICKS + 1)); else IDLE_TICKS=0; fi
               if [ $((IDLE_TICKS * 10)) -ge "$STALL_S" ]; then
-                echo "boot stalled: qemu used almost no CPU for $((IDLE_TICKS * 10)) s, so this guest is not booting."
-                echo "stopping the attempt here so the retry workflow can use a new host."
-                ps -o pid,stat,%cpu,etime,cmd -C qemu-system-x86_64 2>/dev/null || echo "no qemu process"
-                tail -20 logs/daemon.out 2>/dev/null || true
-                curl -fsS -m 10 http://127.0.0.1:19400/api/instances/beta > logs/instance.json || true
-                curl -fsS -m 15 -X POST http://127.0.0.1:19400/api/instances/beta/stop || true
-                exit 1
+                stop_stalled "boot stalled: qemu used almost no CPU for $((IDLE_TICKS * 10)) s, so this guest is not booting."
               fi
+            fi
+            if [ "$STATE" = starting ] && [ $((SILENT_TICKS * 10)) -ge "$CONSOLE_STALL_S" ]; then
+              stop_stalled "boot stalled: the guest console printed nothing new for $((SILENT_TICKS * 10)) s (console_bytes=${CBYTES:-na}), so this boot is not moving."
             fi
             if [ "$STATE" = online ]; then break; fi
             if [ "$STATE" = error ]; then echo "$BODY"; break; fi

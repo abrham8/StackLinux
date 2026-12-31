@@ -5,6 +5,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: the boot check now stops a boot that makes no progress even when qemu
+  keeps using CPU. The step prints the guest console size every 10 s and aborts
+  after 25 minutes with no new console byte, so a stuck host no longer holds the
+  whole step budget (runs 195 and 197 each spent an hour in the boot step).
 - Fixed: the daemon could hang for ever when the video stream stalled. The
   stream teardown joined the video writer thread and then waited for ffmpeg with
   no timeout, so when ffmpeg stopped reading the display thread waited inside
