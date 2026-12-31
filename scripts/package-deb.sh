@@ -46,7 +46,6 @@ die() { printf '[deb] FAIL: %s\n' "$*" >&2; exit 1; }
 # shellcheck disable=SC1091
 . "$ROOT/scripts/package-linux-common.sh"
 
-[ -f "$ROOT/assets/stacklinux.png" ] || die "assets/stacklinux.png is missing"
 [ -n "$VERSION" ] || VERSION="$(linux_version "$ROOT")"
 
 # Library packages the bundle does not carry:
@@ -65,6 +64,11 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
+# The icon is only needed when a file is really built, so a dry run works in
+# a package that does not carry assets/.
+ICON="$ROOT/assets/stacklinux.png"
+[ -f "$ICON" ] || die "assets/stacklinux.png is missing"
+
 command -v dpkg-deb >/dev/null 2>&1 || die "dpkg-deb not found"
 
 if [ -z "$TREE" ]; then
@@ -74,7 +78,7 @@ if [ -z "$TREE" ]; then
   else
     bash "$ROOT/scripts/package-appimage.sh" --keep --no-build --version "$VERSION"
   fi
-  TREE="$DIST/appimage-work/StackLinux.AppDir/payload"
+  TREE="$DIST/appimage-work/payload"
 fi
 [ -d "$TREE" ] || die "staged app tree not found: $TREE"
 [ -f "$TREE/bin/stacklinuxd" ] || die "the staged tree has no bin/stacklinuxd: $TREE"
@@ -90,7 +94,7 @@ say "copy the staged tree into /opt/stacklinux"
 cp -a "$TREE/." "$PKG/opt/stacklinux/"
 write_stacklinux_launcher "$PKG/usr/bin/stacklinux" "$VERSION"
 write_stacklinux_desktop "$PKG/usr/share/applications/stacklinux.desktop"
-cp "$ROOT/assets/stacklinux.png" "$PKG/usr/share/icons/hicolor/256x256/apps/stacklinux.png"
+cp "$ICON" "$PKG/usr/share/icons/hicolor/256x256/apps/stacklinux.png"
 
 DEB_VERSION="$(linux_plain_version "$VERSION")"
 SIZE_KB="$(du -sk "$PKG" | awk '{print $1}')"

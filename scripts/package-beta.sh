@@ -84,6 +84,9 @@ cp "$ROOT"/scripts/*.sh "$STAGE/scripts/" 2>/dev/null || true
 cp "$ROOT"/scripts/*.py "$STAGE/scripts/" 2>/dev/null || true
 cp -r "$ROOT/tools/." "$STAGE/tools/" 2>/dev/null || true
 cp -r "$ROOT/android/." "$STAGE/android/" 2>/dev/null || true
+# The Linux package scripts use assets/stacklinux.png for the icon.
+mkdir -p "$STAGE/assets"
+cp -r "$ROOT/assets/." "$STAGE/assets/" 2>/dev/null || true
 # The self test compiles small test programs from the source tree, so ship the
 # sources as well. A full source tree also lets the user rebuild the binaries.
 for dir in daemon viewer launcher; do

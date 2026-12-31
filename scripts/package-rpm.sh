@@ -43,7 +43,6 @@ die() { printf '[rpm] FAIL: %s\n' "$*" >&2; exit 1; }
 # shellcheck disable=SC1091
 . "$ROOT/scripts/package-linux-common.sh"
 
-[ -f "$ROOT/assets/stacklinux.png" ] || die "assets/stacklinux.png is missing"
 [ -n "$VERSION" ] || VERSION="$(linux_version "$ROOT")"
 
 # The same library packages the .deb needs: only what the bundle does not carry.
@@ -59,6 +58,11 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
+# The icon is only needed when a file is really built, so a dry run works in
+# a package that does not carry assets/.
+ICON="$ROOT/assets/stacklinux.png"
+[ -f "$ICON" ] || die "assets/stacklinux.png is missing"
+
 command -v rpmbuild >/dev/null 2>&1 || die "rpmbuild not found. Install the rpm package first."
 
 if [ -z "$TREE" ]; then
@@ -68,7 +72,7 @@ if [ -z "$TREE" ]; then
   else
     bash "$ROOT/scripts/package-appimage.sh" --keep --no-build --version "$VERSION"
   fi
-  TREE="$DIST/appimage-work/StackLinux.AppDir/payload"
+  TREE="$DIST/appimage-work/payload"
 fi
 [ -d "$TREE" ] || die "staged app tree not found: $TREE"
 [ -f "$TREE/bin/stacklinuxd" ] || die "the staged tree has no bin/stacklinuxd: $TREE"
@@ -81,7 +85,7 @@ mkdir -p "$TOP/SPECS" "$TOP/BUILD" "$TOP/RPMS" "$TOP/SOURCES" "$TOP/SRPMS" "$WOR
 
 write_stacklinux_launcher "$WORK/files/stacklinux" "$VERSION"
 write_stacklinux_desktop "$WORK/files/stacklinux.desktop"
-cp "$ROOT/assets/stacklinux.png" "$WORK/files/stacklinux.png"
+cp "$ICON" "$WORK/files/stacklinux.png"
 
 RPM_VERSION="$(linux_plain_version "$VERSION")"
 RPM_VERSION="${RPM_VERSION%%~*}"
