@@ -1818,7 +1818,11 @@ struct StreamWriterCtx {
 };
 
 // Parse scrcpy packets from the video socket and write H.264 payloads to ffmpeg.
-static void stream_writer(StreamWriterCtx ctx) {
+// packets and encoded_bytes count what the guest actually encoded, so a
+// measurement can say whether lost frames died in the guest encoder or in the
+// daemon's decode path (run 200: guest 49.2 fps, daemon 37.7 fps).
+static void stream_writer(StreamWriterCtx ctx, std::atomic<unsigned long long>& packets,
+                          std::atomic<unsigned long long>& encoded_bytes) {
   std::vector<char> hdr(12);
   std::vector<char> buf(65536);
   while (!ctx.stop->load() && ctx.inst->running && ctx.inst->display_on) {
@@ -1826,6 +1830,8 @@ static void stream_writer(StreamWriterCtx ctx) {
     uint32_t size = rd_be32((const unsigned char*)hdr.data() + 8);
     if (size == 0) continue;
     if (size > (32u << 20)) break;
+    packets.fetch_add(1);
+    encoded_bytes.fetch_add(size);
     size_t left = size;
     bool failed = false;
     while (left > 0) {
@@ -1919,8 +1925,13 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   }
   std::atomic<bool> stop_writer{false};
   std::atomic<bool> writer_done{false};
+  std::atomic<unsigned long long> packet_count{0};
+  std::atomic<unsigned long long> encoded_bytes{0};
   StreamWriterCtx ctx{I, in_pipe[1], &stop_writer};
-  std::thread writer([&ctx, &writer_done]() { stream_writer(ctx); writer_done = true; });
+  std::thread writer([&ctx, &writer_done, &packet_count, &encoded_bytes]() {
+    stream_writer(ctx, packet_count, encoded_bytes);
+    writer_done = true;
+  });
 
   size_t frame_size = (size_t)vw * (size_t)vh * 4;
   std::vector<unsigned char> frame_buf(frame_size);
@@ -1933,6 +1944,8 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
   // Log every 2 s while no frame arrives; the gaps in this line show where the
   // thread was when the frames stopped.
   int64_t idle_log_ms = wall_ms();
+  const int64_t stats_t0 = idle_log_ms;
+  unsigned long long decoded_frames = 0;
   int64_t first_frame_ms = 0;
   bool first = true;
   bool child_reaped = false;
@@ -2007,6 +2020,7 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
       }
       I->last_frame_wall = now;
     }
+    decoded_frames++;
     frame_shm_publish(I, I->rgba.data(), vw, vh);
     frame_buf.resize(frame_size);
     last_ms = now;
@@ -2022,6 +2036,17 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     }
   }
   const bool stopped = !I->running || !I->display_on;
+  // Count both ends of the pipeline over the whole session. The guest side is
+  // what scrcpy encoded (its packets); the daemon side is what ffmpeg decoded
+  // into full frames. If packets stay near the guest gfxinfo rate but decoded
+  // frames fall behind, the loss is here in the decode loop, not in the guest.
+  {
+    const int64_t stats_ms = wall_ms() - stats_t0;
+    logmsg("[" + I->id + "] stream stats: " + std::to_string(packet_count.load()) +
+           " encoded packets, " + std::to_string(encoded_bytes.load()) + " bytes, " +
+           std::to_string(decoded_frames) + " decoded frames in " +
+           std::to_string((long)stats_ms) + " ms");
+  }
   // Say why this stream loop ended, before any cleanup: boot check 196 lost its
   // picture with no restart line, so the last thing the log held was a "stream
   // idle" line. This line always follows the loop.

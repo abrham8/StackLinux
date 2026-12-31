@@ -5,6 +5,13 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: the daemon writes one `stream stats` line when a video stream ends. It
+  holds the number of H.264 packets the guest encoded, their total bytes, the
+  number of frames the daemon decoded, and the session length. Boot check 200
+  measured 49.2 fps in the guest and 37.7 fps in the daemon, and the logs did
+  not say where the other 11 fps went. The next run shows if the guest encoder
+  or the daemon decode path loses them.
+
 ## v0.1.19-beta
 
 - Added: Linux packages next to the AppImage and tarball. `scripts/package-deb.sh`
