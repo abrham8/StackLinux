@@ -5,6 +5,16 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the daemon could hang for ever when the video stream stalled. The
+  stream teardown joined the video writer thread and then waited for ffmpeg with
+  no timeout, so when ffmpeg stopped reading the display thread waited inside
+  the cleanup: no restart, no screencap fallback and no log line. Boot check 196
+  lost the picture this way while the guest kept drawing 55 fps. The teardown is
+  now bounded (1.5 s for the writer, 5 s for ffmpeg, then SIGKILL) and a new
+  "stream loop ended: <reason>" line always says why the stream stopped.
+- Added: the display watchdog now names the display thread and says whether that
+  thread still exists, so a missing display thread is not confused with a
+  blocked one.
 - Added: a display watchdog in the daemon. When no new frame arrives for 15
   seconds it writes one log line with the frame counter, the state of every
   daemon thread and the kernel wait channel of each. Boot check 193 froze the

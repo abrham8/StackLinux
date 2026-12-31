@@ -459,6 +459,7 @@ struct Instance {
   std::atomic<bool> running{false};
   std::atomic<bool> stopping{false};
   std::atomic<bool> display_on{false};
+  std::atomic<long> disp_tid{0};  // thread id of the display thread, for the watchdog
   std::atomic<bool> adb_link_seen{false};
   int adb_recoveries = 0;
   int64_t adb_last_recovery_ms = 0;
@@ -1917,8 +1918,9 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     close(pid_fd);
   }
   std::atomic<bool> stop_writer{false};
+  std::atomic<bool> writer_done{false};
   StreamWriterCtx ctx{I, in_pipe[1], &stop_writer};
-  std::thread writer(stream_writer, ctx);
+  std::thread writer([&ctx, &writer_done]() { stream_writer(ctx); writer_done = true; });
 
   size_t frame_size = (size_t)vw * (size_t)vh * 4;
   std::vector<unsigned char> frame_buf(frame_size);
@@ -2019,7 +2021,16 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
              decode_mode + ", " + std::to_string(vw) + "x" + std::to_string(vh) + ")");
     }
   }
-  bool stopped = !I->running || !I->display_on;
+  const bool stopped = !I->running || !I->display_on;
+  // Say why this stream loop ended, before any cleanup: boot check 196 lost its
+  // picture with no restart line, so the last thing the log held was a "stream
+  // idle" line. This line always follows the loop.
+  if (!stopped) {
+    logmsg("[" + I->id + "] stream loop ended: " +
+           (why.empty() ? std::string("no reason given") : why) +
+           " (frame_seq=" + std::to_string((unsigned long long)I->fseq) +
+           ", avg_frame_ms=" + std::to_string((long)I->avg_frame_ms) + ")");
+  }
   stop_writer = true;
   close(in_pipe[1]);
   if (!child_reaped) {
@@ -2036,9 +2047,33 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     }
   }
   close(out_pipe[0]);
-  if (writer.joinable()) writer.join();
+  // Bounded teardown. It used to join the writer thread and then wait for ffmpeg
+  // with no timeout. When ffmpeg stopped reading, the writer stayed in write()
+  // to a pipe nobody drained, or ffmpeg did not act on SIGTERM, and the display
+  // thread hung here for the rest of the run: no restart, no fallback, no log.
+  for (int i = 0; i < 150 && !writer_done.load(); ++i) usleep(10 * 1000);
+  if (writer_done.load()) {
+    if (writer.joinable()) writer.join();
+  } else {
+    logmsg("[" + I->id + "] stream cleanup: the video writer is still blocked after 1.5 s; leaving it behind");
+    if (writer.joinable()) writer.detach();
+  }
+  for (int i = 0; !child_reaped && i < 50; ++i) {
+    pid_t w = waitpid(pid, &child_status, WNOHANG);
+    if (w == pid) { child_reaped = true; break; }
+    if (w < 0 && errno != EINTR) { child_reaped = true; break; }
+    usleep(100 * 1000);
+  }
   if (!child_reaped) {
-    while (waitpid(pid, &child_status, 0) < 0 && errno == EINTR) {}
+    logmsg("[" + I->id + "] stream cleanup: ffmpeg did not exit after SIGTERM; killing it");
+    kill(pid, SIGKILL);
+    for (int i = 0; !child_reaped && i < 20; ++i) {
+      pid_t w = waitpid(pid, &child_status, WNOHANG);
+      if (w == pid) { child_reaped = true; break; }
+      if (w < 0 && errno != EINTR) { child_reaped = true; break; }
+      usleep(100 * 1000);
+    }
+    if (!child_reaped) logmsg("[" + I->id + "] stream cleanup: ffmpeg did not exit after SIGKILL either");
   }
   bool pid_ok = false;
   std::string recorded_pid = read_file(pid_path, &pid_ok);
@@ -2509,6 +2544,7 @@ static void screencap_loop(Instance* I) {
 }
 
 static void display_flow(Instance* I) {
+  I->disp_tid = (long)gettid();
   const char* env = getenv("SL_DISPLAY");
   std::string env_pref = (env && *env) ? std::string(env) : std::string();
   bool explicit_pref = !env_pref.empty();
@@ -2681,8 +2717,13 @@ static void tick_flow(Instance* I) {
     const int64_t age = now - I->last_frame_wall;
     if (age < 15000 || now - last_wd_log < 15000) continue;
     last_wd_log = now;
+    const long dtid = I->disp_tid.load();
+    bool disp_alive = false;
+    if (dtid > 0) disp_alive = exists("/proc/self/task/" + std::to_string(dtid));
     logmsg("[" + I->id + "] display watchdog: no new frame for " + std::to_string((long)(age / 1000)) +
-           " s (frame_seq=" + std::to_string((unsigned long long)I->fseq) + ") " + thread_state_line());
+           " s (frame_seq=" + std::to_string((unsigned long long)I->fseq) +
+           ", display thread " + std::to_string(dtid) + (disp_alive ? " alive" : " gone") +
+           ") " + thread_state_line());
   }
 }
 
