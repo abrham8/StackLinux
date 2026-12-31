@@ -9,20 +9,20 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.18**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.18-beta>
+The current beta is **StackLinux beta 0.1.19**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.19-beta>
 
-Stopping a stream is fast now: the decoder stops in about 10 ms and never
-hangs. The idle-boot and console-stall checks also stop a bad run by
-themselves. You can pick the default size of a game window in launcher
-Settings (Small, Medium or Large), and `scripts/check-arm64.sh` checks that
-a guest can run arm64-only games. The check now passes on a real guest.
+This beta carries Linux packages: a `.deb`, an `.rpm` and an Arch `PKGBUILD`,
+next to the AppImage and the tarball. The checks install the `.deb` in a clean
+Debian 12 container and the `.rpm` in a clean Fedora 41 container, then run the
+app once. Both pass. Stopping a stream is still fast (about 10 ms), and you can
+pick the default size of a game window in launcher Settings.
 
-**AppImage.** Download `StackLinux-v0.1.18-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.19-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `95cdb6c951da32e6a9e036c47c122bfc5199dbeb3e1e5c71bdf479a852b1c31b`
+SHA-256: `20d0bef6e21a65048bdc067d9cd83f80a45d1a649bc2df6454dfa4e6e6ae2d24`
 
 **Tarball.** Download `stacklinux-beta-20261231.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
@@ -30,25 +30,26 @@ setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `2cda32be2553fec50bc638fefaea73151f599a2caae15f37046d0d8f98d1de32`
+SHA-256: `6fd95027b7986d1c11b24b4fdf948238bf37680e3b3c2e097e1a3d160bd4e186`
 
 **Linux packages.** The beta release also carries a `.deb`, an `.rpm` and an
 Arch `PKGBUILD`, built from the same staged app tree as the AppImage:
 
-- `StackLinux-v0.1.18-beta-amd64.deb` (96,313,860 bytes)
-  SHA-256: `40e9da1c149a48449281b5eaf6ac3c132ba1fcf2a3a81430c6ab78db4930d9c1`
-- `StackLinux-v0.1.18-beta-1.x86_64.rpm` (131,128,506 bytes)
-  SHA-256: `dbdbbcc60ef16521acb55a9fccc671a87282f5bdb797eadacbee6e23b572e03c`
-- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.18-beta-x86_64.tar.gz`
-  (131,504,645 bytes) as its source
-  SHA-256: `d9a62496870fcc3c7cddf9b463d12d76cd07691163e3d970bc5323320fdbaf91`
-  and `c0b505b2387c5c52976150646d3917f38366f7ce4fa94de769b74d3848a565d2`
+- `StackLinux-v0.1.19-beta-amd64.deb` (96,313,512 bytes)
+  SHA-256: `67efeaf6848e912760dc100dfdadb54ce0965072c0f98cccbcb3d8f520aab896`
+- `StackLinux-v0.1.19-beta-1.x86_64.rpm` (131,128,718 bytes)
+  SHA-256: `20595e008f7d9a623d607fbccb39e288930cbf9f9a774cf08959260b665e664d`
+- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.19-beta-x86_64.tar.gz`
+  (131,504,385 bytes) as its source
+  SHA-256: `f7461c5f753edcb5fa1d80bb7302050b5fc9da8597a800b3e0cbcf5c6cf04b5a`
+  and `15699f689ba47d0ac10842b759f2123c270fca723bac28e8bbf2fafde422108d`
 
 The `Linux packages` workflow builds them from the same staged app tree as the
 AppImage. Each run leaves them as the `stacklinux-linux-packages` artifact and
 prints the file name, size and SHA-256 sum. A later step installs the `.deb` in
-a clean `debian:12` container and runs it once, so a package that builds but
-cannot install fails the job. The package installs the app under
+a clean `debian:12` container, and another installs the `.rpm` in a clean Fedora
+41 container, then each runs the app once, so a package that builds but cannot
+install fails the job. The package installs the app under
 `/opt/stacklinux`, adds the `stacklinux` command, a desktop entry and an icon.
 On first run the app copies itself to `~/.local/share/stacklinux/package/`
 so the user can write logs and data. The Android image is not in the package:
@@ -93,7 +94,7 @@ Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.18-beta  # one tag
+bash scripts/check-release.sh v0.1.19-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
