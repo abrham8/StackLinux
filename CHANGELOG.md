@@ -5,6 +5,8 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+## v0.1.19-beta
+
 - Added: Linux packages next to the AppImage and tarball. `scripts/package-deb.sh`
   builds `dist/StackLinux-<version>-amd64.deb` from the staged tree the AppImage
   uses. The app goes under `/opt/stacklinux`, with a `/usr/bin/stacklinux`
