@@ -645,9 +645,7 @@ The daemon gives the guest an Intel CPU model, so this check passes. Two things
 to check when the error still comes back:
 
 - `adb shell cat /proc/cpuinfo | head -3` must show `GenuineIntel`.
-- `grep -o '\-cpu [^ ]*' data/instances/<id>/qemu.cmd` shows the model that the
-  daemon used. `STACKLINUX_QEMU_CPU` overrides it: set it before you start the
-  daemon, for example `STACKLINUX_QEMU_CPU=Skylake-Client bash bin/stacklinuxd`.
+- `grep -o '\-cpu [^ ]*' data/instances/<id>/qemu.cmd` shows the model that the daemon used. `STACKLINUX_QEMU_CPU` overrides it: set it before you start the daemon, for example `STACKLINUX_QEMU_CPU=Skylake-Client bash bin/stacklinuxd`.
 
 Under KVM the daemon keeps the host CPU, and only when the host is a real
 Intel CPU. On an AMD host it uses an Intel model too.
