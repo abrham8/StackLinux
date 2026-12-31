@@ -32,10 +32,23 @@ glibc 2.35, the same as the AppImage.
 
 SHA-256: `2cda32be2553fec50bc638fefaea73151f599a2caae15f37046d0d8f98d1de32`
 
-**Linux packages.** The `Linux packages` workflow builds a `.deb`, an `.rpm`
-and an Arch `PKGBUILD` from the same staged app tree as the AppImage. Each run
-leaves them as the `stacklinux-linux-packages` artifact and prints the file
-name, size and SHA-256 sum. The package installs the app under
+**Linux packages.** The beta release also carries a `.deb`, an `.rpm` and an
+Arch `PKGBUILD`, built from the same staged app tree as the AppImage:
+
+- `StackLinux-v0.1.18-beta-amd64.deb` (96,313,860 bytes)
+  SHA-256: `40e9da1c149a48449281b5eaf6ac3c132ba1fcf2a3a81430c6ab78db4930d9c1`
+- `StackLinux-v0.1.18-beta-1.x86_64.rpm` (131,128,506 bytes)
+  SHA-256: `dbdbbcc60ef16521acb55a9fccc671a87282f5bdb797eadacbee6e23b572e03c`
+- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.18-beta-x86_64.tar.gz`
+  (131,504,645 bytes) as its source
+  SHA-256: `d9a62496870fcc3c7cddf9b463d12d76cd07691163e3d970bc5323320fdbaf91`
+  and `c0b505b2387c5c52976150646d3917f38366f7ce4fa94de769b74d3848a565d2`
+
+The `Linux packages` workflow builds them from the same staged app tree as the
+AppImage. Each run leaves them as the `stacklinux-linux-packages` artifact and
+prints the file name, size and SHA-256 sum. A later step installs the `.deb` in
+a clean `debian:12` container and runs it once, so a package that builds but
+cannot install fails the job. The package installs the app under
 `/opt/stacklinux`, adds the `stacklinux` command, a desktop entry and an icon.
 On first run the app copies itself to `~/.local/share/stacklinux/package/`
 so the user can write logs and data. The Android image is not in the package:
