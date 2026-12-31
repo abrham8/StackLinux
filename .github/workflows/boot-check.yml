@@ -5,7 +5,7 @@ on:
     inputs:
       boot_minutes:
         description: Minutes to wait for Android to boot
-        default: "75"
+        default: "30"
       iso_url:
         description: Android image URL (empty = Android-x86 9.0-r2)
         default: ""
@@ -237,7 +237,7 @@ jobs:
           # the job wait below. With the full budget the job ended at the same
           # moment as the daemon's first timeout, so the retry never ran
           # (run 94).
-          BOOT_MS=$(( ${BOOT_MINUTES:-75} * 30000 ))
+          BOOT_MS=$(( ${BOOT_MINUTES:-30} * 30000 ))
           export SL_BOOT_TIMEOUT_MS="$BOOT_MS"
           export SL_ADB_WAIT_MS="$BOOT_MS"
           # Images without a serial shell (Bliss OS 14) would waste the boot
@@ -276,7 +276,7 @@ jobs:
           curl -fsS -m 10 -X POST http://127.0.0.1:19400/api/instances/beta/start
           echo
 
-          DEADLINE=$(( $(date +%s) + ${BOOT_MINUTES:-75} * 60 ))
+          DEADLINE=$(( $(date +%s) + ${BOOT_MINUTES:-30} * 60 ))
           STATE=starting
           TICKS=0
           # A wedged guest never boots, but it holds the whole boot budget, so
@@ -362,7 +362,7 @@ jobs:
           cat logs/instance.json || true
           echo
           if [ "$STATE" != online ]; then
-            echo "Android did not reach the online state within ${BOOT_MINUTES:-75} minutes."
+            echo "Android did not reach the online state within ${BOOT_MINUTES:-30} minutes."
             echo "--- qemu processes:"
             ps -o pid,stat,%cpu,etime,cmd -C qemu-system-x86_64 2>/dev/null || echo "no qemu process"
             echo "--- daemon log tail:"
