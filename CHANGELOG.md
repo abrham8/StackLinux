@@ -5,6 +5,24 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: Linux packages next to the AppImage and tarball. `scripts/package-deb.sh`
+  builds `dist/StackLinux-<version>-amd64.deb` from the staged tree the AppImage
+  uses. The app goes under `/opt/stacklinux`, with a `/usr/bin/stacklinux`
+  launcher, a desktop entry and an icon. `Depends` lists only libraries the
+  bundle does not carry, so `libx11-6` and `qemu-system-x86` are not listed.
+  The Android image is not in the package and the app downloads it on first use.
+- Added: `scripts/package-rpm.sh` builds an `.rpm` from the same tree with
+  `rpmbuild`, and `scripts/package-arch.sh` writes an Arch `PKGBUILD` plus its
+  source tarball. `makepkg` is not on Ubuntu 22.04, so the workflow does not
+  build an Arch package file.
+- Added: the `Linux packages` workflow. It takes a version input, or reads the
+  first `## vX` heading in this file, builds the packages on ubuntu-22.04,
+  uploads them as `stacklinux-linux-packages` and prints each file name with
+  its size and SHA-256 sum. `Attach Linux packages` puts a finished run on a
+  release.
+- Added: `scripts/test-package-linux.sh` with a `--dry-run` check of the new
+  package scripts.
+
 ## v0.1.18-beta
 
 - Fixed: stopping an instance killed the video decoder at once instead of
