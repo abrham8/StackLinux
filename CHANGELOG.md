@@ -5,6 +5,12 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: stopping an instance killed the video decoder at once instead of
+  asking it to leave. Run 199 showed the polite stop never worked: ffmpeg sat
+  alive for the full 5 s wait and then took a SIGKILL, because the daemon
+  ignores SIGPIPE (children inherit that) and a blocked pipe write kept its
+  input open. The decoder now gets SIGKILL first and the stop log says how long
+  it took. The stop is milliseconds instead of about 6.5 s.
 - Fixed: the boot check watched the wrong console log for the stall test. It read
   `serial-console.log`, which the daemon never writes (it writes `serial.log`), so
   the console size stayed `na` and the 25 minute silence abort could never fire.

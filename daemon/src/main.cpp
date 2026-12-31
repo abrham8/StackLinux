@@ -2031,29 +2031,29 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
            " (frame_seq=" + std::to_string((unsigned long long)I->fseq) +
            ", avg_frame_ms=" + std::to_string((long)I->avg_frame_ms) + ")");
   }
-  // Close the read end of the decoder pipe before stopping ffmpeg. Run 197 and
-  // 198 showed that a short drain is not enough: once the loop stops reading,
-  // ffmpeg refills the 64 KB pipe right after the drain and blocks in write(),
-  // so it never acts on SIGTERM and every stop paid the full 5 s wait plus a
-  // SIGKILL. With the read end closed, ffmpeg's next write fails with EPIPE and
-  // it exits by itself. The daemon ignores SIGPIPE, so only ffmpeg notices.
+  // Teardown of the decoder. Run 199 proved that a graceful stop does not work
+  // here: closing the pipes and sending SIGTERM still left ffmpeg alive for
+  // the full 5 s wait, and the log paid a SIGKILL. Two reasons. The daemon
+  // ignores SIGPIPE, and a child inherits that across exec, so ffmpeg gets
+  // EPIPE instead of dying when it writes to the closed frame pipe. And the
+  // video writer thread may sit in write() on the stdin pipe, which keeps the
+  // write end open, so ffmpeg never sees the end of its input. A decoder at
+  // stop has nothing to save: its frames are thrown away. So kill it first,
+  // then close the pipes. Its blocked write fails at once, the writer thread
+  // returns, and the stop takes milliseconds instead of 6.5 seconds.
+  const int64_t stop_t0 = wall_ms();
   stop_writer = true;
+  if (!child_reaped) kill(pid, SIGKILL);
   close(in_pipe[1]);
   close(out_pipe[0]);
-  // Bounded teardown. It used to join the writer thread and then wait for ffmpeg
-  // with no timeout. When ffmpeg stopped reading, the writer stayed in write()
-  // to a pipe nobody drained, or ffmpeg did not act on SIGTERM, and the display
-  // thread hung here for the rest of the run: no restart, no fallback, no log.
-  for (int i = 0; i < 150 && !writer_done.load(); ++i) usleep(10 * 1000);
+  for (int i = 0; i < 100 && !writer_done.load(); ++i) usleep(10 * 1000);
   if (writer_done.load()) {
     if (writer.joinable()) writer.join();
   } else {
-    logmsg("[" + I->id + "] stream cleanup: the video writer is still blocked after 1.5 s; leaving it behind");
+    logmsg("[" + I->id + "] stream cleanup: the video writer is still blocked after 1 s; leaving it behind");
     if (writer.joinable()) writer.detach();
   }
-  // ffmpeg should leave on its own now that its output pipe is closed. Give it
-  // a moment, then ask it to stop, then insist.
-  for (int i = 0; !child_reaped && i < 10; ++i) {
+  for (int i = 0; !child_reaped && i < 100; ++i) {
     pid_t w = waitpid(pid, &child_status, WNOHANG);
     if (w == pid) {
       child_reaped = true;
@@ -2065,25 +2065,15 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
       break;
     }
     if (w < 0 && errno != EINTR) { child_reaped = true; break; }
-    usleep(100 * 1000);
-  }
-  if (!child_reaped) kill(pid, SIGTERM);
-  for (int i = 0; !child_reaped && i < 50; ++i) {
-    pid_t w = waitpid(pid, &child_status, WNOHANG);
-    if (w == pid) { child_reaped = true; break; }
-    if (w < 0 && errno != EINTR) { child_reaped = true; break; }
-    usleep(100 * 1000);
+    usleep(10 * 1000);
   }
   if (!child_reaped) {
-    logmsg("[" + I->id + "] stream cleanup: ffmpeg did not exit after SIGTERM; killing it");
-    kill(pid, SIGKILL);
-    for (int i = 0; !child_reaped && i < 20; ++i) {
-      pid_t w = waitpid(pid, &child_status, WNOHANG);
-      if (w == pid) { child_reaped = true; break; }
-      if (w < 0 && errno != EINTR) { child_reaped = true; break; }
-      usleep(100 * 1000);
-    }
-    if (!child_reaped) logmsg("[" + I->id + "] stream cleanup: ffmpeg did not exit after SIGKILL either");
+    // SIGKILL cannot be caught, so this means the kernel could not reap it at
+    // all. Leave the pid file alone and say so.
+    logmsg("[" + I->id + "] stream cleanup: ffmpeg was not reaped after SIGKILL");
+  } else if (stopped) {
+    logmsg("[" + I->id + "] stream cleanup: decoder stopped in " +
+           std::to_string((long)(wall_ms() - stop_t0)) + " ms");
   }
   bool pid_ok = false;
   std::string recorded_pid = read_file(pid_path, &pid_ok);
