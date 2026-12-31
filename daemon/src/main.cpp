@@ -2031,38 +2031,14 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
            " (frame_seq=" + std::to_string((unsigned long long)I->fseq) +
            ", avg_frame_ms=" + std::to_string((long)I->avg_frame_ms) + ")");
   }
-  // Drain the decoder pipe briefly before stopping ffmpeg. Once the loop below
-  // stops reading, a frame that ffmpeg still writes fills the 64 KB pipe and its
-  // write() blocks, so it never acts on SIGTERM: run 197 showed that as the full
-  // 5 s wait and then SIGKILL on every stop. Reading the pipe empty lets ffmpeg
-  // finish the write, see the signal and exit by itself.
-  {
-    char drain[65536];
-    int fl = fcntl(out_pipe[0], F_GETFL, 0);
-    if (fl >= 0) fcntl(out_pipe[0], F_SETFL, fl | O_NONBLOCK);
-    int64_t drain_end = wall_ms() + 500;
-    while (wall_ms() < drain_end) {
-      ssize_t d = read(out_pipe[0], drain, sizeof(drain));
-      if (d > 0) continue;
-      if (d < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { usleep(5 * 1000); continue; }
-      break;
-    }
-  }
+  // Close the read end of the decoder pipe before stopping ffmpeg. Run 197 and
+  // 198 showed that a short drain is not enough: once the loop stops reading,
+  // ffmpeg refills the 64 KB pipe right after the drain and blocks in write(),
+  // so it never acts on SIGTERM and every stop paid the full 5 s wait plus a
+  // SIGKILL. With the read end closed, ffmpeg's next write fails with EPIPE and
+  // it exits by itself. The daemon ignores SIGPIPE, so only ffmpeg notices.
   stop_writer = true;
   close(in_pipe[1]);
-  if (!child_reaped) {
-    pid_t waited = waitpid(pid, &child_status, WNOHANG);
-    if (waited == pid) {
-      child_reaped = true;
-      if (!stopped) {
-        if (WIFEXITED(child_status)) why = "ffmpeg decoder exited (status " + std::to_string(WEXITSTATUS(child_status)) + ")";
-        else if (WIFSIGNALED(child_status)) why = "ffmpeg decoder exited (signal " + std::to_string(WTERMSIG(child_status)) + ")";
-        else why = "ffmpeg decoder exited";
-      }
-    } else {
-      kill(pid, SIGTERM);
-    }
-  }
   close(out_pipe[0]);
   // Bounded teardown. It used to join the writer thread and then wait for ffmpeg
   // with no timeout. When ffmpeg stopped reading, the writer stayed in write()
@@ -2075,6 +2051,23 @@ static int stream_loop(Instance* I, std::string& why, const std::string& decode_
     logmsg("[" + I->id + "] stream cleanup: the video writer is still blocked after 1.5 s; leaving it behind");
     if (writer.joinable()) writer.detach();
   }
+  // ffmpeg should leave on its own now that its output pipe is closed. Give it
+  // a moment, then ask it to stop, then insist.
+  for (int i = 0; !child_reaped && i < 10; ++i) {
+    pid_t w = waitpid(pid, &child_status, WNOHANG);
+    if (w == pid) {
+      child_reaped = true;
+      if (!stopped) {
+        if (WIFEXITED(child_status)) why = "ffmpeg decoder exited (status " + std::to_string(WEXITSTATUS(child_status)) + ")";
+        else if (WIFSIGNALED(child_status)) why = "ffmpeg decoder exited (signal " + std::to_string(WTERMSIG(child_status)) + ")";
+        else why = "ffmpeg decoder exited";
+      }
+      break;
+    }
+    if (w < 0 && errno != EINTR) { child_reaped = true; break; }
+    usleep(100 * 1000);
+  }
+  if (!child_reaped) kill(pid, SIGTERM);
   for (int i = 0; !child_reaped && i < 50; ++i) {
     pid_t w = waitpid(pid, &child_status, WNOHANG);
     if (w == pid) { child_reaped = true; break; }

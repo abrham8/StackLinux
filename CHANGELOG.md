@@ -13,8 +13,10 @@ Every release here is a beta. Download the newest beta tarball from the
   198 each held a host for the full 75 minute boot budget.
 - Fixed: stopping an instance waited the full 5 s for ffmpeg and then killed it,
   because ffmpeg sat in a blocked write to the frame pipe that nobody read any
-  more (boot check 197 logged this on every stop). The stream teardown now reads
-  that pipe empty first, so ffmpeg sees SIGTERM and exits by itself.
+  more (boot check 197 logged this on every stop). The stream teardown now closes
+  the read end of that pipe before it signals ffmpeg, so ffmpeg's next write
+  fails with a broken pipe and it exits by itself. A short drain was not enough:
+  boot check 198 showed ffmpeg filling the pipe again right after the drain.
 - Added: the boot check now stops a boot that makes no progress even when qemu
   keeps using CPU. The step prints the guest console size every 10 s and aborts
   after 25 minutes with no new console byte, so a stuck host no longer holds the
