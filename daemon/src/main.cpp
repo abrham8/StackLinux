@@ -28,6 +28,7 @@
 #include "renderer.hpp"
 #include "wm_size.hpp"
 #include "guest_cpu.hpp"
+#include "vnc_port.hpp"
 #include "instance_mac.hpp"
 #include "serial_wait.hpp"
 #include "util.hpp"
@@ -929,28 +930,8 @@ static void waydroid_flow(Instance* I) {
   }
 }
 
-// Pick a free QEMU VNC display number (0..99) whose TCP port 5900+d is free.
-// QEMU's -vnc host:d takes a display number, not a raw TCP port.
-static int pick_free_vnc_display(int avoid_a, int avoid_b, int* out_port) {
-  for (int d = 0; d < 100; ++d) {
-    int port = 5900 + d;
-    if (port == avoid_a || port == avoid_b) continue;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sin_family = AF_INET;
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    sa.sin_port = htons((uint16_t)port);
-    bool ok = bind(fd, (struct sockaddr*)&sa, sizeof(sa)) == 0;
-    close(fd);
-    if (ok) {
-      if (out_port) *out_port = port;
-      return d;
-    }
-  }
-  return -1;
-}
+// Every VNC display this daemon hands out stays reserved until its QEMU has
+// the port (see vnc_port.hpp).
 
 static void boot_flow(Instance* I) {
   auto setstate = [&](const std::string& s, const std::string& err = "") {
@@ -1061,7 +1042,13 @@ static void boot_flow(Instance* I) {
   }
   for (auto f : {"qmp.sock", "serial.sock", "vm.pid", "vnc.port"}) unlink((rd + "/" + f).c_str());
   int vnc_port = 0;
-  int vnc_display = pick_free_vnc_display(I->adb_port, I->scrcpy_port, &vnc_port);
+  int vnc_display = sl::pick_free_vnc_display(I->adb_port, I->scrcpy_port, &vnc_port);
+  // Hold the reservation only until QEMU listens on the port. A boot that
+  // returns early must hand the display back, or farm starts starve.
+  struct VncHold {
+    int port;
+    ~VncHold() { sl::release_vnc_port(port); }
+  } vnc_hold{vnc_display >= 0 ? vnc_port : 0};
   {
     std::lock_guard<std::mutex> lk(I->mu);
     I->vnc_port = vnc_display >= 0 ? vnc_port : 0;
@@ -1208,6 +1195,8 @@ static void boot_flow(Instance* I) {
       I->vnc_port = 0;
     }
     unlink((rd + "/vnc.port").c_str());
+    sl::release_vnc_port(vnc_hold.port);
+    vnc_hold.port = 0;
   }
   argv.insert(argv.end(), {"-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
                            "-device", "usb-kbd,bus=xhci.0"});
@@ -1329,6 +1318,9 @@ static void boot_flow(Instance* I) {
     std::lock_guard<std::mutex> lk(I->mu);
     I->qemu_pid = (pid_t)atoi(pf.c_str());
   }
+  // QEMU is up and owns the port now, so the reservation is no longer needed.
+  sl::release_vnc_port(vnc_hold.port);
+  vnc_hold.port = 0;
   // Wait for the Android debug shell on the serial console. The connection is
   // kept in the Instance so adb recovery can use the guest shell after boot.
   bool shell_ok = false;

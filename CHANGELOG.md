@@ -3,6 +3,16 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## Unreleased
+
+- Fixed: two farm instances started at the same time could pick the same VNC
+  display and the same port (127.0.0.1:5901). The second QEMU then could not
+  bind and that instance failed. Boot check 212 on 6417f2c showed farm-1 and
+  farm-2 both on 5901, and farm-1 ended in state error. A picked display is now
+  reserved until its QEMU owns the port, and the reservation is released when a
+  boot gives up or the instance stops. New unit test:
+  daemon/test/vnc_port_test.cpp (two picks, eight threads, no shared port).
+
 ## v0.1.22-beta
 
 - Verified: the CPU fix below now passes the full boot check on an AMD host
