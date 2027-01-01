@@ -107,6 +107,20 @@ fi
 [[ "$default_prop_output" == *"0 FAIL"* ]] || fail "ramdisk default.prop patch output"
 pass "test-patch-default-prop"
 
+if ! flatpak_output="$(bash "$ROOT/scripts/test-flatpak.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$flatpak_output" >&2
+  fail "flatpak manifest check"
+fi
+[[ "$flatpak_output" == *"PASS"* || "$flatpak_output" == *"SKIP"* ]] || fail "flatpak manifest check output"
+pass "test-flatpak --dry-run"
+
+if ! snap_output="$(bash "$ROOT/scripts/test-snap.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$snap_output" >&2
+  fail "snap recipe check"
+fi
+[[ "$snap_output" == *"PASS"* || "$snap_output" == *"SKIP"* ]] || fail "snap recipe check output"
+pass "test-snap --dry-run"
+
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
   fail "release and README dry-run"
 fi
