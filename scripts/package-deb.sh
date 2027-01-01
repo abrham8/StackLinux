@@ -51,7 +51,7 @@ die() { printf '[deb] FAIL: %s\n' "$*" >&2; exit 1; }
 # Library packages the bundle does not carry:
 # libc, libstdc++, libgcc, zlib and the pruned crypto/glib/system libraries,
 # plus Xft and fontconfig for the launcher on a machine without them.
-DEPENDS="libc6 (>= 2.35), libgcc-s1, libstdc++6, zlib1g, libssl3, libgnutls30, libsystemd0, libudev1, libblkid1, libmount1, libacl1, libattr1, libselinux1, libcap2, libpcre2-8-0, libxml2, libzstd1, liblz4-1, libffi8, libgmp10, libnettle8, libhogweed6, libgcrypt20, libgpg-error0, libtasn1-6, libidn2-0, libunistring2, libp11-kit0, libxft2, libfontconfig1, libfreetype6, python3, curl"
+DEPENDS="libc6 (>= 2.35), libgcc-s1, libstdc++6, zlib1g, libssl3, libgnutls30, libsystemd0, libudev1, libblkid1, libmount1, libacl1, libattr1, libcap2, libpcre2-8-0, libxml2, libzstd1, liblz4-1, libffi8, libgmp10, libnettle8, libhogweed6, libgcrypt20, libgpg-error0, libtasn1-6, libidn2-0, libunistring2, libp11-kit0, libxft2, libfontconfig1, libfreetype6, python3, curl"
 
 if [ "$DRY" -eq 1 ]; then
   say "dry run: no file is built or changed"

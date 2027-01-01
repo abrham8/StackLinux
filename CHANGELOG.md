@@ -5,6 +5,19 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: on Arch Linux the packages could not run. The bundled coreutils
+  (`mkdir`, `chmod`, `chown` in `.toolchain/sys/bin`) link `libselinux.so.1`,
+  and every package left that library to the system. Debian and Fedora have
+  it, Arch does not (the package is only in the AUR), so `mkdir` died with
+  "cannot open shared object file: libselinux.so.1" and the first-run copy
+  failed. The bundle now carries the library, and the deb, rpm and Arch
+  recipes no longer list it as a system dependency. The Arch check builds the
+  package in a clean Arch container and found this.
+
+- Added: the package install check also installs the released `.rpm` inside a
+  clean Fedora 40 container and builds and installs the Arch package with
+  `makepkg` in a clean Arch container.
+
 - Added: a "Package install check" workflow tests the public download, not
   just a fresh build. It takes the `.deb` from the release page, installs it
   with apt on a clean Ubuntu 22.04 machine, checks the files and the first-run

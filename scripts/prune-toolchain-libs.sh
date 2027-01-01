@@ -30,7 +30,11 @@ PRUNE=(
   libhogweed.so.*  libnettle.so.*   libgmp.so.*
   libtasn1.so.*    libidn2.so.*     libunistring.so.*  libp11-kit.so.*
   libsystemd.so.*  libudev.so.*     libblkid.so.*    libmount.so.*
-  libacl.so.*      libattr.so.*     libselinux.so.*  libcap.so.*
+  # libselinux.so.1 stays in the bundle: the bundled coreutils (mkdir, chmod,
+  # chown) link it, and Arch Linux has no libselinux package at all (only the
+  # AUR). Debian and Fedora ship it, so the old packages listed it as a system
+  # dependency and broke on Arch. A bundled copy makes every package the same.
+  libacl.so.*      libattr.so.*     libcap.so.*
   libpcre2-8.so.*  libpcreposix.so.*
   libxml2.so.*     libzstd.so.*     liblz4.so.*
   libffi.so.*      libz.so.*
