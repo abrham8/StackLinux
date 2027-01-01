@@ -212,8 +212,10 @@ jobs:
         # A wedged host kept this step alive for the full 75 minute boot budget
         # (runs 195 and 198), so the retry workflow only got a fresh runner at
         # the very end of the job. A real boot takes about 25 s, so cap the step
-        # well below the job wait and let the retry start sooner.
-        timeout-minutes: 45
+        # well below the job wait and let the retry start sooner. Runs 207 and
+        # 208 both sat here for 45 minutes on 2027-01-01, which is why the cap is
+        # now 12 minutes: a real boot still has a 25 times margin.
+        timeout-minutes: 12
         env:
           DISPLAY: ":99"
           BOOT_MINUTES: ${{ inputs.boot_minutes }}
