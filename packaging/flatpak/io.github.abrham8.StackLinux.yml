@@ -37,6 +37,10 @@ finish-args:
 modules:
   - name: stacklinux
     buildsystem: simple
+    build-options:
+      # The app tree is a released bundle. The 24.08 SDK has no eu-strip, so
+      # do not split debuginfo out of it.
+      no-debuginfo: true
     sources:
       - type: file
         # update: the .deb of the current beta (README.md names it and its sum)
