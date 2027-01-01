@@ -109,7 +109,9 @@ pkgdesc="Android games and apps on your Linux desktop (beta $VERSION)"
 arch=('x86_64')
 url="https://github.com/abrham8/StackLinux"
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'zlib' 'openssl' 'gnutls' 'systemd-libs' 'acl' 'attr' 'libselinux' 'libcap' 'pcre2' 'libxml2' 'zstd' 'lz4' 'libffi' 'gmp' 'nettle' 'libgcrypt' 'libgpg-error' 'libtasn1' 'libidn2' 'libunistring' 'p11-kit' 'libxft' 'fontconfig' 'freetype2' 'python' 'curl')
+# libselinux is not an Arch package any more, and the binaries do not link it:
+# `objdump -p` on launcher, viewer and daemon shows no libselinux entry.
+depends=('glibc' 'gcc-libs' 'zlib' 'openssl' 'gnutls' 'systemd-libs' 'acl' 'attr' 'libcap' 'pcre2' 'libxml2' 'zstd' 'lz4' 'libffi' 'gmp' 'nettle' 'libgcrypt' 'libgpg-error' 'libtasn1' 'libidn2' 'libunistring' 'p11-kit' 'libxft' 'fontconfig' 'freetype2' 'python' 'curl')
 options=('!strip')
 source=("$SRC_NAME-x86_64.tar.gz")
 sha256sums=('$SHA')

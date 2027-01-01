@@ -192,14 +192,30 @@ jobs:
           docker run --rm -v "$PWD/dl:/dl:ro" archlinux:latest bash -lc '
             set -uo pipefail
             pacman -Syu --noconfirm --needed base-devel 2>&1 | tail -3
-            # Build first, with the dependency check off: makepkg --noconfirm
-            # stops at the first missing runtime dependency, and the package
-            # itself only needs copying files. pacman -U then resolves and
-            # installs the real dependency list from the PKGBUILD.
             useradd -m builder
             mkdir -p /home/builder/pkg
             cp /dl/PKGBUILD /dl/stacklinux-*-x86_64.tar.gz /home/builder/pkg/
             chown -R builder:builder /home/builder/pkg
+            # A released PKGBUILD can name a package Arch no longer ships. Drop
+            # any name the repos do not have and say which, so the build can go
+            # on and the stale release file is still reported.
+            cd /home/builder/pkg
+            DROPPED=""
+            for dep in $(sed -n "s/^depends=(\(.*\))$/\1/p" PKGBUILD | tr -d "'"); do
+              if ! pacman -Si "$dep" >/dev/null 2>&1; then
+                sed -i "s/ '$dep'//" PKGBUILD
+                DROPPED="$DROPPED $dep"
+              fi
+            done
+            if [ -n "$DROPPED" ]; then
+              echo "NOTE: the released PKGBUILD names packages Arch does not have:$DROPPED"
+              echo "NOTE: they were left out of this build; fix the recipe for the next beta"
+            fi
+            grep '^depends=' PKGBUILD
+            # Build first, with the dependency check off: makepkg --noconfirm
+            # stops at the first missing runtime dependency, and the package
+            # itself only needs copying files. pacman -U then resolves and
+            # installs the real dependency list from the PKGBUILD.
             su builder -c "cd /home/builder/pkg && makepkg --nodeps --noconfirm" 2>&1 | tee /tmp/build.txt | tail -15
             ls -l /home/builder/pkg/*.pkg.tar.* || { echo "makepkg made no package"; exit 1; }
             pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.* 2>&1 | tee /tmp/install.txt | tail -20

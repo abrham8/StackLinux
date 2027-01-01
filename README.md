@@ -73,6 +73,9 @@ the app downloads it on first run, same as the AppImage.
   `makepkg -si`. The `Package install check` workflow does this same build in
   a clean Arch container (needs a full `base-devel`, so it takes longer than
   the other two jobs) and checks the daemon runs from the built package.
+  The `PKGBUILD` on the v0.1.23-beta release page still lists `libselinux`,
+  which Arch no longer ships; the check prints that and builds without it, and
+  `scripts/package-arch.sh` already has the fixed list for the next beta.
 
 The `.deb` `Depends` line lists only libraries the bundle does not carry. The
 package carries QEMU, Xvfb and the X11 libraries, so `libx11-6` and
