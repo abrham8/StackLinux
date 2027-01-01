@@ -509,6 +509,9 @@ struct Instance {
   std::vector<double> frame_ms;
   double fps = 0, avg_frame_ms = 0, p95_frame_ms = 0;
   int64_t last_frame_wall = 0;
+  std::atomic<int> boot_progress{0};  // 0..100 for farm view
+  mutable int64_t cpu_last_ticks = -1;
+  mutable int64_t cpu_last_wall = 0;
   // input stats
   std::atomic<uint64_t> input_events{0};
   std::atomic<uint64_t> input_proc_ns{0};
@@ -539,6 +542,30 @@ struct Instance {
            {"input_mode", input.mode}, {"fps", fps}, {"avg_frame_ms", avg_frame_ms}, {"p95_frame_ms", p95_frame_ms},
            {"frame_seq", fseq}, {"input_events", (uint64_t)input_events},
            {"gps", gps}, {"recording", rec_pid > 0}, {"autostart", autostart}};
+    // Farm fields: identity, progress, process load and last frame time.
+    j["mac"] = sl::instance_mac(id);
+    int progress = boot_progress.load();
+    if (state == "online") progress = 100;
+    else if (state == "stopped" || state == "offline") progress = 0;
+    j["boot_progress"] = progress;
+    const int64_t rss = (state == "stopped" || qemu_pid <= 0) ? -1 : proc_rss_kb(qemu_pid);
+    j["rss_kb"] = rss;
+    double cpu_pct = 0.0;
+    const int64_t ticks = (qemu_pid > 0) ? proc_cpu_ticks(qemu_pid) : -1;
+    if (ticks >= 0) {
+      const int64_t now = wall_ms();
+      if (cpu_last_ticks >= 0 && now > cpu_last_wall)
+        cpu_pct = (double)(ticks - cpu_last_ticks) * 1000.0 / (double)(now - cpu_last_wall) /
+                  (double)sysconf(_SC_CLK_TCK) * 100.0;
+      cpu_last_ticks = ticks;
+      cpu_last_wall = now;
+    } else {
+      cpu_last_ticks = -1;
+      cpu_last_wall = 0;
+    }
+    j["cpu_pct"] = cpu_pct > 0.0 ? cpu_pct : 0.0;
+    j["last_frame_ms"] = last_frame_wall;
+    j["last_frame_age_ms"] = last_frame_wall > 0 ? wall_ms() - last_frame_wall : -1;
     return j;
   }
   json config_json() const {
@@ -841,6 +868,7 @@ static void waydroid_flow(Instance* I) {
       if (state == "error") I->boot_error = error;
     }
   };
+  I->boot_progress = 10;
   run({"waydroid", "container", "start"}, 30000);
   if (!I->running) return;
   run({"waydroid", "session", "start"}, 30000);
@@ -866,6 +894,7 @@ static void waydroid_flow(Instance* I) {
     I->boot_completed = true;
     I->boot_ms = wall_ms() - I->start_ms;
     I->state = "online";
+    I->boot_progress = 100;
   }
   while (I->running) {
     sleep(5);
@@ -906,6 +935,7 @@ static void boot_flow(Instance* I) {
   auto setstate = [&](const std::string& s, const std::string& err = "") {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = s;
+    if (s == "booting") I->boot_progress = 45;
     if (!err.empty()) {
       I->last_error = err;
       if (s == "error") I->boot_error = err;
@@ -1252,6 +1282,7 @@ static void boot_flow(Instance* I) {
     boot_flow(I);
     return true;
   };
+  I->boot_progress = 20;
   logmsg("[" + I->id + "] starting qemu (" + accel + ", " + gpu + ", " + std::to_string(I->cpus) + " vcpu, " +
          std::to_string(I->mem_mb) + " MB, cpu " + (kvm ? host_cpu : cpu_model) +
          (vnc_display >= 0 ? ", vnc 127.0.0.1:" + std::to_string(vnc_port) : std::string()) + ")");
@@ -1557,6 +1588,7 @@ static void boot_flow(Instance* I) {
   }
   logmsg("[" + I->id + "] adb connected: " + I->serial_name());
   I->adb_link_seen = true;
+  I->boot_progress = 75;
   // Wait for boot completion.
   int64_t boot_end = std::min(now_ms() + 5400000, I->boot_deadline_ms);
   while (I->running && now_ms() < boot_end) {
@@ -1570,6 +1602,7 @@ static void boot_flow(Instance* I) {
       I->boot_completed = true;
       I->boot_ms = wall_ms() - I->start_ms;
       I->state = "online";
+      I->boot_progress = 100;
       logmsg("[" + I->id + "] boot completed in " + std::to_string(I->boot_ms) + " ms");
       break;
     }
@@ -2796,6 +2829,7 @@ static void stop_instance(Instance* I) {
   std::lock_guard<std::mutex> lk(I->mu);
   I->qemu_pid = 0;
   I->state = "stopped";
+  I->boot_progress = 0;
   I->display_path = "none";
   I->decode_mode = "none";
   I->display_error.clear();
@@ -2843,6 +2877,7 @@ static bool start_instance(Instance* I) {
   {
     std::lock_guard<std::mutex> lk(I->mu);
     I->state = "starting";
+    I->boot_progress = 5;
     I->boot_error.clear();
     I->renderer_used.clear();
     I->display_path = "none";
@@ -3040,6 +3075,48 @@ static json instance_list() {
   json arr = json::array();
   for (auto& kv : g_inst) arr.push_back(kv.second->summary());
   return arr;
+}
+
+// ---------------------------------------------------------------- farm mode
+static int64_t host_mem_available_mb() {
+  std::string s = read_file("/proc/meminfo");
+  auto p = s.find("MemAvailable:");
+  if (p != std::string::npos) {
+    long long kb = strtoll(s.c_str() + p + 13, nullptr, 10);
+    if (kb > 0) return kb / 1024;
+  }
+  struct sysinfo si{};
+  if (sysinfo(&si) == 0) return (int64_t)si.totalram * si.mem_unit / 2 / (1024 * 1024);
+  return -1;
+}
+
+static int farm_max_instances() {
+  const char* e = getenv("SL_FARM_MAX");
+  if (e && *e) {
+    int v = atoi(e);
+    if (v >= 1 && v <= 16) return v;
+  }
+  return 4;
+}
+
+static int farm_running_count() {
+  int n = 0;
+  for (auto& kv : g_inst) {
+    std::lock_guard<std::mutex> lk(kv.second->mu);
+    const std::string& s = kv.second->state;
+    if (kv.second->running || s == "online" || s == "starting" || s == "booting") ++n;
+  }
+  return n;
+}
+
+static json farm_info() {
+  json j;
+  j["max_instances"] = farm_max_instances();
+  j["running"] = farm_running_count();
+  j["kvm"] = kvm_usable();
+  j["mem_available_mb"] = host_mem_available_mb();
+  j["defaults"] = json{{"cpus", 1}, {"mem_mb", 1536}};
+  return j;
 }
 
 static json do_install_once(Instance* I, const std::string& path, const std::string& obb_pkg) {
@@ -3367,6 +3444,76 @@ int main(int argc, char** argv) {
 
   srv.route("GET", "/api/instances", [&](const HttpReq&) { return from_json(json{{"instances", instance_list()}}); });
 
+  srv.route("GET", "/api/farm", [&](const HttpReq&) {
+    json j{{"ok", true}, {"farm", farm_info()}, {"instances", instance_list()}};
+    return from_json(j);
+  });
+
+  srv.route("POST", "/api/farm/start", [&](const HttpReq& req) {
+    json b;
+    try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) {
+      return from_json(err_json("invalid JSON"));
+    }
+    if (!b.is_object()) return from_json(err_json("invalid JSON"));
+    const int max_i = farm_max_instances();
+    const int count = b.value("count", 1);
+    if (count < 1 || count > max_i)
+      return from_json(err_json("farm count must be between 1 and " + std::to_string(max_i), 400));
+    const int cpus = std::max(1, b.value("cpus", 1));
+    const int mem_mb = std::max(512, b.value("mem_mb", 1536));
+    if (!kvm_usable())
+      return from_json(err_json("farm mode needs KVM, but /dev/kvm is not available on this host", 409));
+    const int running = farm_running_count();
+    if (running + count > max_i)
+      return from_json(err_json("not enough KVM slots: " + std::to_string(running) +
+                                    " instance(s) already running, the farm limit is " +
+                                    std::to_string(max_i), 409));
+    const int64_t avail = host_mem_available_mb();
+    const int64_t need = (int64_t)count * mem_mb + 512;  // keep 512 MB for the host
+    if (avail >= 0 && avail < need)
+      return from_json(err_json("not enough host memory: " + std::to_string(count) + " x " +
+                                    std::to_string(mem_mb) +
+                                    " MB plus a 512 MB host reserve needs " +
+                                    std::to_string(need) + " MB, but only " +
+                                    std::to_string(avail) + " MB is available", 409));
+    std::vector<std::shared_ptr<Instance>> created;
+    {
+      std::lock_guard<std::mutex> lk(g_mu);
+      int n = 1;
+      for (int i = 0; i < count; ++i) {
+        while (g_inst.count("farm-" + std::to_string(n))) ++n;
+        auto I = std::make_shared<Instance>();
+        I->id = "farm-" + std::to_string(n++);
+        I->name = "Farm " + std::to_string(i + 1);
+        I->backend = "qemu";
+        I->cpus = cpus;
+        I->mem_mb = mem_mb;
+        I->adb_port = ++g_last_adb_port;
+        I->scrcpy_port = ++g_last_scrcpy_port;
+        I->adb.serial = I->serial_name();
+        g_inst[I->id] = I;
+        created.push_back(I);
+      }
+      save_instances();
+    }
+    for (auto& I : created) start_instance(I.get());
+    json arr = json::array();
+    for (auto& I : created) arr.push_back(I->summary());
+    logmsg("farm start: " + std::to_string(created.size()) + " instance(s), " +
+           std::to_string(cpus) + " vcpu, " + std::to_string(mem_mb) + " MB each");
+    return from_json(json{{"ok", true}, {"count", created.size()}, {"instances", arr}});
+  });
+
+  srv.route("POST", "/api/farm/stop", [&](const HttpReq&) {
+    std::vector<std::shared_ptr<Instance>> all;
+    {
+      std::lock_guard<std::mutex> lk(g_mu);
+      for (auto& kv : g_inst) all.push_back(kv.second);
+    }
+    for (auto& I : all) stop_instance(I.get());
+    return from_json(json{{"ok", true}, {"instances", instance_list()}});
+  });
+
   srv.route("POST", "/api/instances", [&](const HttpReq& req) {
     json b;
     try { b = req.body.empty() ? json::object() : json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
@@ -3483,6 +3630,41 @@ int main(int argc, char** argv) {
     I->load_keymap();
     save_instances();
     return from_json(json{{"ok", true}, {"instance", I->summary()}});
+  });
+
+  srv.route("GET", "/api/instances/:id/thumbnail", [&](const HttpReq& req) {
+    auto I = get_inst(req.params.at("id"));
+    if (!I) return HttpResp::json("{\"error\":\"instance not found\"}", 404);
+    auto q = req.query_params();
+    int tw = 160, th = 120;
+    if (q.count("width")) tw = std::max(32, std::min(320, atoi(q["width"].c_str())));
+    if (q.count("height")) th = std::max(24, std::min(240, atoi(q["height"].c_str())));
+    std::lock_guard<std::mutex> lk(I->frame_mu);
+    const int sw = I->fw, sh = I->fh;
+    if (I->rgba.empty() || sw <= 0 || sh <= 0)
+      return HttpResp::json("{\"error\":\"no frame yet\",\"state\":\"" + I->state + "\"}", 404);
+    // Fit the frame into the thumbnail box, keep the aspect ratio, black bars.
+    const double scale = std::min((double)tw / sw, (double)th / sh);
+    const int dw = std::max(1, (int)(sw * scale + 0.5));
+    const int dh = std::max(1, (int)(sh * scale + 0.5));
+    const int ox = (tw - dw) / 2, oy = (th - dh) / 2;
+    std::vector<uint8_t> out((size_t)tw * th * 3, 0);
+    for (int y = 0; y < dh; ++y) {
+      const int sy = std::min(sh - 1, (int)((y + 0.5) * sh / dh));
+      const uint8_t* row = I->rgba.data() + (size_t)sy * sw * 4;
+      for (int x = 0; x < dw; ++x) {
+        const int sx = std::min(sw - 1, (int)((x + 0.5) * sw / dw));
+        const uint8_t* p = row + (size_t)sx * 4;
+        uint8_t* o = out.data() + ((size_t)(oy + y) * tw + (ox + x)) * 3;
+        o[0] = p[0]; o[1] = p[1]; o[2] = p[2];
+      }
+    }
+    HttpResp r;
+    r.ctype = "application/octet-stream";
+    r.headers["X-Width"] = std::to_string(tw);
+    r.headers["X-Height"] = std::to_string(th);
+    r.body.assign((const char*)out.data(), out.size());
+    return r;
   });
 
   srv.route("GET", "/api/instances/:id/frame", [&](const HttpReq& req) {
