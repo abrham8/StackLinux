@@ -165,3 +165,58 @@ jobs:
           name: package-install-check-rpm
           path: logs-rpm.txt
           if-no-files-found: warn
+
+  install-arch:
+    # Arch has no package file on the release page: it gets the PKGBUILD and the
+    # source tarball, builds the package with makepkg, installs it and runs it.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - name: Download the PKGBUILD and the source tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "${{ inputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern PKGBUILD \
+            --pattern 'stacklinux-*-x86_64.tar.gz' \
+            --dir dl
+          ls -l dl
+          sha256sum dl/*.tar.gz
+
+      - name: makepkg in a clean Arch container
+        run: |
+          set -uo pipefail
+          docker run --rm -v "$PWD/dl:/dl:ro" archlinux:latest bash -lc '
+            set -uo pipefail
+            pacman -Syu --noconfirm --needed base-devel 2>&1 | tail -3
+            useradd -m builder
+            mkdir -p /home/builder/pkg
+            cp /dl/PKGBUILD /dl/stacklinux-*-x86_64.tar.gz /home/builder/pkg/
+            chown -R builder:builder /home/builder/pkg
+            su builder -c "cd /home/builder/pkg && makepkg --noconfirm" 2>&1 | tee /tmp/build.txt | tail -15
+            ls -l /home/builder/pkg/*.pkg.tar.* || { echo "makepkg made no package"; exit 1; }
+            pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.* 2>&1 | tail -5
+            test -x /usr/bin/stacklinux || { echo "no /usr/bin/stacklinux"; exit 1; }
+            test -f /usr/share/applications/stacklinux.desktop || { echo "no desktop entry"; exit 1; }
+            test -d /opt/stacklinux || { echo "no /opt/stacklinux"; exit 1; }
+            echo "arch package files are in place"
+            du -sh /opt/stacklinux
+            export HOME=/root
+            /usr/bin/stacklinux shell bash -c "echo data dir: \$PWD; ls bin build | head -20" 2>&1 | tee /tmp/firstrun.txt
+            grep -q "first run, copying" /tmp/firstrun.txt || { echo "the launcher skipped the first-run copy"; exit 1; }
+            /usr/bin/stacklinux shell bash -c "bash bin/stacklinuxd --version" 2>&1 | tee /tmp/ver.txt
+            grep -q "stacklinuxd" /tmp/ver.txt || { echo "stacklinuxd did not report a version"; exit 1; }
+            echo "the arch package builds, installs and the daemon runs"
+          ' 2>&1 | tee logs-arch.txt
+          grep -q "the arch package builds, installs and the daemon runs" logs-arch.txt || { echo "arch check failed"; exit 1; }
+
+      - name: Upload arch logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: package-install-check-arch
+          path: logs-arch.txt
+          if-no-files-found: warn

@@ -69,9 +69,10 @@ the app downloads it on first run, same as the AppImage.
 - `.deb` (Debian, Ubuntu): `sudo apt install ./StackLinux-<version>-amd64.deb`
 - `.rpm` (Fedora, openSUSE): `sudo dnf install ./StackLinux-<version>-1.x86_64.rpm`
 - Arch: take `PKGBUILD` and the `stacklinux-<version>-x86_64.tar.gz` source
-  tarball from the artifact, put both in one folder, then run
-  `makepkg -si`. `makepkg` is not on the Ubuntu runner, so the workflow does
-  not build an Arch package file.
+  tarball from the release page, put both in one folder, then run
+  `makepkg -si`. The `Package install check` workflow does this same build in
+  a clean Arch container (needs a full `base-devel`, so it takes longer than
+  the other two jobs) and checks the daemon runs from the built package.
 
 The `.deb` `Depends` line lists only libraries the bundle does not carry. The
 package carries QEMU, Xvfb and the X11 libraries, so `libx11-6` and
