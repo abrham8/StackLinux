@@ -5,6 +5,19 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Nothing yet.
+
+## v0.1.23-beta
+
+- Verified: the farm path is clean end to end on a real host (Boot check 214,
+  run 53156139796, main 9431b12, passed on the first attempt in 5 min). Both
+  farm instances answered their first thumbnail request with a full 57600-byte
+  picture, so the 404 described below is gone: logs/farm.log has zero 404 lines, farm-1
+  and farm-2 were 160x120 raw RGB, stop answered http 200 and left 0 instances
+  running. The three displays were 5900 (beta), 5901 (farm-1) and 5902
+  (farm-2). The beta guest booted in 27.0 s with 0 fatal signals, and the
+  Houdini, ARM64 path and own-window steps all passed.
+
 - Fixed: a thumbnail request from a farm tile could get a 404 right after an
   instance came online, because the state flips to online just before the first
   frame arrives. The thumbnail route now waits up to one second for the first
