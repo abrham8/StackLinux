@@ -3,7 +3,21 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
-## Unreleased
+## v0.1.22-beta
+
+- Verified: the CPU fix below now passes the full boot check on an AMD host
+  (run 211, main 56729d9): guest cpu: host (host vendor: AuthenticAMD), 1 kernel
+  boot, 0 Fatal signal lines, and the guest came online in 27 s. Boot check 210
+  on the same AMD host failed 3 times with 3 kernel boots and 30 Fatal signal 7
+  (SIGBUS) lines before the fix. Houdini and the ARM64 game path both passed on
+  AMD too. On this AMD host the software display gave 30.9 fps in the guest
+  (com.android.settings) and 24.7 fps on the host stream, against 50.6 fps for
+  the same guest app on the Intel runner.
+
+- Verified: the farm mode check passed on a real host. farm-1 came online in
+  60 s, its thumbnail was 160x120 (57,600 bytes), and stop left 0 instances
+  running.
+
 
 - Fixed: the guest now always gets the real host CPU under KVM. An AMD host
   used to get "Skylake-Client,vendor=GenuineIntel", and Android then died in a
