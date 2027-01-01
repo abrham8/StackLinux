@@ -9,23 +9,22 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.23**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.23-beta>
+The current beta is **StackLinux beta 0.1.24**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.24-beta>
 
-This beta fixes farm mode. Two farm instances no longer pick the same VNC
-display, so both pictures work. The first thumbnail request no longer comes
-back empty: the daemon now waits for the first frame. Boot check 214 proves
-both fixes: two instances started, both came online, and both answered the
-first picture request with a full frame. The release also carries the Linux
-packages: a `.deb`, an `.rpm` and an Arch `PKGBUILD`, next to the AppImage and
-the tarball. The Flatpak and Snap recipes build on a GitHub runner, but they
-are drafts and are not published as files here.
+This beta fixes the Linux packages on Arch Linux. The bundled coreutils link
+`libselinux.so.1`, and the packages left that library to the system. Debian and
+Fedora have it, Arch does not, so the first-run copy failed on Arch. The
+package now carries the library itself, and the deb, rpm and Arch recipes no
+longer ask for it. The release carries a `.deb`, an `.rpm` and an Arch
+`PKGBUILD`, next to the AppImage and the tarball. The Flatpak and Snap recipes
+build on a GitHub runner, but they are drafts and are not published here.
 
-**AppImage.** Download `StackLinux-v0.1.23-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.24-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `8bb0a63c95f7767290bcf4ae1600ff0286c4bada1835d7ea83b68a86436bad40`
+SHA-256: `d51f5f17168ef3a2da0c1955bda38cf146c6f7dc8cb3024e91ff46b9a73a78a2`
 
 **Tarball.** Download `stacklinux-beta-20270101.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
@@ -33,19 +32,19 @@ setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `97ba94e5b704be916f776e14891b12956fb3ba292fb69ed904db0ef356f18262`
+SHA-256: `513d4d113b32d7bfccd790bdf3bb34dceeb5440ece1236466d20a07d6711b65d`
 
 **Linux packages.** The beta release also carries a `.deb`, an `.rpm` and an
 Arch `PKGBUILD`, built from the same staged app tree as the AppImage:
 
-- `StackLinux-v0.1.23-beta-amd64.deb` (96,347,240 bytes)
-  SHA-256: `834494dccff3d1f266cecf0b09741c1ef641f28ea5b7165854216654b4ec1a67`
-- `StackLinux-v0.1.23-beta-1.x86_64.rpm` (131,181,521 bytes)
-  SHA-256: `ede9b6377c05b8dfbd6e2fe6a2cc4244fb94d71c524b7035db83c41ae8ccfcc7`
-- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.23-beta-x86_64.tar.gz`
-  (131,574,087 bytes) as its source
-  SHA-256: `575bab5b650b0504532fd0b8eb62b5ebaaa9354d94c2627c0afc6d97a0ad4a74`
-  and `356c6d9597dc9c4740e6adf6e7b315a009fcd586968014f9c8b86fed2dfe14f9`
+- `StackLinux-v0.1.24-beta-amd64.deb` (96,486,348 bytes)
+  SHA-256: `4913d2cee3e50199baacde4348236017cf0edc36ef24a4a851dbf38164c1ae1f`
+- `StackLinux-v0.1.24-beta-1.x86_64.rpm` (131,264,619 bytes)
+  SHA-256: `b29b366fc724f3c176c42a295dd383f5625a82bad557c674fbcb2b4cda11859e`
+- `PKGBUILD` (1,280 bytes) with `stacklinux-v0.1.24-beta-x86_64.tar.gz`
+  (131,642,973 bytes) as its source
+  SHA-256: `37b834ab7bd528017478902e5978c62dddcfcb5db2348d5480d72984faa0b330`
+  and `732381b47f2c5be16ca8408db72902fae5567da284d15611df772f6de32caa7f`
 
 The `Linux packages` workflow builds them from the same staged app tree as the
 AppImage. Each run leaves them as the `stacklinux-linux-packages` artifact and
@@ -73,9 +72,8 @@ the app downloads it on first run, same as the AppImage.
   `makepkg -si`. The `Package install check` workflow does this same build in
   a clean Arch container (needs a full `base-devel`, so it takes longer than
   the other two jobs) and checks the daemon runs from the built package.
-  The `PKGBUILD` on the v0.1.23-beta release page still lists `libselinux`,
-  which Arch no longer ships; the check prints that and builds without it, and
-  `scripts/package-arch.sh` already has the fixed list for the next beta.
+  The package depends only on libraries Arch ships; the bundled coreutils
+  carry `libselinux.so.1` themselves, so Arch does not need it.
 
 The `.deb` `Depends` line lists only libraries the bundle does not carry. The
 package carries QEMU, Xvfb and the X11 libraries, so `libx11-6` and
@@ -122,7 +120,7 @@ Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.23-beta  # one tag
+bash scripts/check-release.sh v0.1.24-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 

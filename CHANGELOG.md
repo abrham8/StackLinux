@@ -3,7 +3,7 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
-## v0.1.24-beta - 2027-01-01
+## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils
   (`mkdir`, `chmod`, `chown` in `.toolchain/sys/bin`) link `libselinux.so.1`,
