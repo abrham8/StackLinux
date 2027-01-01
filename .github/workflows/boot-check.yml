@@ -768,11 +768,11 @@ jobs:
         timeout-minutes: 15
         run: python3 scripts/guest-fps-probe.py
 
-      # Farm mode. Starts one extra instance through the farm API, waits for
-      # it, reads its thumbnail and stops the farm. Farm mode shipped in
-      # v0.1.21-beta after unit tests only, so this is its first real run. It
-      # has no input of its own: workflow_dispatch allows 25 inputs and this
-      # file already has all 25.
+      # Farm mode. Starts two extra instances through the farm API, waits for
+      # both, reads a thumbnail from each and stops the farm. Farm mode shipped
+      # in v0.1.21-beta after unit tests only; the first real run proved one
+      # extra instance, this proves two at once. It has no input of its own:
+      # workflow_dispatch allows 25 inputs and this file already has all 25.
       - name: Farm mode check
         timeout-minutes: 25
         run: bash scripts/ci/farm-check.sh
