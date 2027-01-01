@@ -1,6 +1,6 @@
 # StackLinux Snap.
 #
-# Takes the files from the released v0.1.21-beta .deb, so the snap needs no
+# Takes the files from the released v0.1.22-beta .deb, so the snap needs no
 # rebuild of the app. The .deb is downloaded at build time and checked against
 # its sha256.
 #
@@ -47,9 +47,9 @@ parts:
   stacklinux:
     # Take the files from the released .deb, so the snap needs no rebuild.
     # update: the url and the sha256 of the .deb in README.md
-    source: https://github.com/abrham8/StackLinux/releases/download/v0.1.21-beta/StackLinux-v0.1.21-beta-amd64.deb
+    source: https://github.com/abrham8/StackLinux/releases/download/v0.1.22-beta/StackLinux-v0.1.22-beta-amd64.deb
     source-type: deb
-    source-checksum: sha256/ce5ba7604b90dab55c4118ac2494be00f2663afc8f2464178f6f19da6e0faa8b
+    source-checksum: sha256/b00c5145a1ac59b1db02f2c0fdf40b2906130b4a78fa9f9133cfed6d00de6cc6
     plugin: dump
     organize:
       opt/stacklinux: stacklinux
