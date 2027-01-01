@@ -118,3 +118,50 @@ jobs:
             logs-*.png
             home/.local/share/stacklinux/**/logs/*.log
           if-no-files-found: warn
+
+  install-rpm:
+    # The .rpm gets the same test inside a clean Fedora container.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Download the release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "${{ inputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'StackLinux-*.rpm' \
+            --dir dl
+          ls -l dl
+          sha256sum dl/*.rpm
+
+      - name: dnf install the package and run it
+        run: |
+          set -uo pipefail
+          docker run --rm -v "$PWD/dl:/dl:ro" -e HOME=/root fedora:40 bash -lc '
+            set -uo pipefail
+            RPM="$(ls /dl/StackLinux-*.rpm | head -1)"
+            dnf install -y "$RPM" 2>&1 | tee /dev/stderr | tail -5
+            rpm -qi stacklinux | sed -n "1,10p"
+            test -x /usr/bin/stacklinux || { echo "no /usr/bin/stacklinux"; exit 1; }
+            test -f /usr/share/applications/stacklinux.desktop || { echo "no desktop entry"; exit 1; }
+            test -d /opt/stacklinux || { echo "no /opt/stacklinux"; exit 1; }
+            echo "rpm files are in place"
+            du -sh /opt/stacklinux
+            /usr/bin/stacklinux shell bash -c "echo data dir: \$PWD; ls bin build | head -20" 2>&1 | tee /tmp/firstrun.txt
+            grep -q "first run, copying" /tmp/firstrun.txt || { echo "the launcher skipped the first-run copy"; exit 1; }
+            /usr/bin/stacklinux shell bash -c "bash bin/stacklinuxd --version" 2>&1 | tee /tmp/ver.txt
+            grep -q "stacklinuxd" /tmp/ver.txt || { echo "stacklinuxd did not report a version"; exit 1; }
+            echo "the rpm installs and the daemon runs"
+          ' 2>&1 | tee logs-rpm.txt
+          grep -q "the rpm installs and the daemon runs" logs-rpm.txt || { echo "rpm check failed"; exit 1; }
+
+      - name: Upload rpm logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: package-install-check-rpm
+          path: logs-rpm.txt
+          if-no-files-found: warn

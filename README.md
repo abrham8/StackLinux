@@ -57,7 +57,8 @@ download itself: it takes the `.deb` from the release page, installs it with
 apt on a clean Ubuntu 22.04 machine, runs `stacklinux` once and opens the launcher on a virtual display. The first such run passed (run 53192267864,
 `0.1.23~beta` unpacked and set up by apt, daemon reported `stacklinuxd 1.0.0`,
 launcher window opened, status `ok`); the picture is in
-`docs/installed-deb.png`. The package installs the app under
+`docs/installed-deb.png`. The same workflow installs the `.rpm` inside a clean
+Fedora 40 container and runs the daemon from it. The package installs the app under
 `/opt/stacklinux`, adds the `stacklinux` command, a desktop entry and an icon.
 On first run the app copies itself to `~/.local/share/stacklinux/package/`
 so the user can write logs and data. The Android image is not in the package:
