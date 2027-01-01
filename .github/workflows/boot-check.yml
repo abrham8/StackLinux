@@ -79,6 +79,9 @@ on:
       post_boot_quiet_minutes:
         description: Minutes to leave the guest alone, with no adb traffic at all, before the settle probe starts (0 or empty = no quiet window)
         default: "0"
+      farm_check:
+        description: Farm mode check after the guest is online (1 = start one extra instance through the farm API, check its thumbnail, stop the farm)
+        default: ""
 
 jobs:
   boot:
@@ -750,6 +753,14 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         run: python3 scripts/guest-fps-probe.py
+
+      # Optional: farm mode. Starts one extra instance through the farm API,
+      # waits for it, reads its thumbnail and stops the farm. Farm mode shipped
+      # in v0.1.21-beta after unit tests only, so this is its first real run.
+      - name: Farm mode check (optional)
+        if: inputs.farm_check != ''
+        timeout-minutes: 25
+        run: bash scripts/ci/farm-check.sh
 
       - name: Stop the instance
         if: always()

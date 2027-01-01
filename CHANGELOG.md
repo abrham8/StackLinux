@@ -3,6 +3,16 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## Unreleased
+
+- Added: `Boot check` has a new `farm_check=1` input. It runs
+  `scripts/ci/farm-check.sh` after the guest is online: the daemon starts one
+  extra instance through `POST /api/farm/start`, the check waits for it,
+  reads its launcher thumbnail (`GET /api/instances/:id/thumbnail`, raw RGB),
+  refuses a bad count, then calls `POST /api/farm/stop` and checks that nothing
+  is left running. Farm mode shipped in v0.1.21-beta with unit tests only, so
+  this is its first run on a real host.
+
 ## v0.1.21-beta
 
 - Added: Farm mode, the main feature of this beta. The launcher has a Farm
