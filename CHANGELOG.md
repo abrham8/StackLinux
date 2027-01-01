@@ -3,12 +3,18 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
-## Unreleased
+## v0.1.21-beta
+
+- Added: Farm mode, the main feature of this beta. The launcher has a Farm
+  view (`--view farm`) with live thumbnails, start farm (1-4), stop all, and
+  start/stop/open window per tile. See the farm bullet below for the API.
 
 - Added: Flatpak and Snap recipes (`packaging/flatpak/`, `snap/`) that package
   the released beta `.deb`, a `packages-extra.yml` workflow that builds both
   on a runner, and `scripts/test-flatpak.sh` / `scripts/test-snap.sh` host
-  checks in the smoke test. Neither package is published yet.
+  checks in the smoke test. Both recipes build green on the runner: the
+  `.flatpak` is 88.9 MB and the `.snap` is 105.4 MB. Neither package is
+  published yet.
 
 - Docs: README "Known limits" now says that ARM-only apps run on the Android 9
   image through Intel Houdini, with the cloud result, and that the libndk route
