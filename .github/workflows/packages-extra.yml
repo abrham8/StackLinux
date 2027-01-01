@@ -1,0 +1,69 @@
+name: Extra packages
+
+# Builds the Flatpak bundle and the Snap package from the released beta .deb.
+# Manual dispatch only. Both jobs fail when the package does not build.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install flatpak, flatpak-builder and the 24.08 SDK
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          flatpak --version
+          flatpak-builder --version
+          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y --user flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+
+      - name: Build the Flatpak
+        run: |
+          set -euo pipefail
+          flatpak-builder --disable-rofiles-fuse --repo=/tmp/repo --force-clean /tmp/build \
+            packaging/flatpak/io.github.abrham8.StackLinux.yml
+
+      - name: Bundle the Flatpak and print its size
+        run: |
+          set -euo pipefail
+          flatpak build-bundle /tmp/repo stacklinux.flatpak io.github.abrham8.StackLinux
+          stat -c '%n %s bytes' stacklinux.flatpak
+          sha256sum stacklinux.flatpak
+
+      - name: Upload the Flatpak bundle
+        uses: actions/upload-artifact@v5
+        with:
+          name: stacklinux-flatpak
+          path: stacklinux.flatpak
+          if-no-files-found: error
+
+  snap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install snapcraft
+        run: |
+          set -euo pipefail
+          sudo snap install snapcraft --classic
+          snapcraft --version
+
+      - name: Pack the snap
+        run: |
+          set -euo pipefail
+          snapcraft pack --destructive-mode
+          ls -l snap/*.snap
+
+      - name: Upload the snap package
+        uses: actions/upload-artifact@v5
+        with:
+          name: stacklinux-snap
+          path: snap/*.snap
+          if-no-files-found: error

@@ -5,6 +5,26 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: Flatpak and Snap recipes (`packaging/flatpak/`, `snap/`) that package
+  the released beta `.deb`, a `packages-extra.yml` workflow that builds both
+  on a runner, and `scripts/test-flatpak.sh` / `scripts/test-snap.sh` host
+  checks in the smoke test. Neither package is published yet.
+
+- Docs: README "Known limits" now says that ARM-only apps run on the Android 9
+  image through Intel Houdini, with the cloud result, and that the libndk route
+  still needs an Android 11 or newer guest.
+
+- Added: Farm mode. The daemon has `POST /api/farm/start` (count and optional
+  cpus/mem_mb, default 1 vCPU and 1536 MB each), `POST /api/farm/stop` and
+  `GET /api/farm`, and refuses with a clear message when KVM is not usable,
+  the KVM slot limit (`SL_FARM_MAX`, default 4) is hit, or host memory is too
+  low. Each instance keeps its own name, data disk, adb port and MAC. Instance
+  summaries now include `mac`, `boot_progress`, `rss_kb`, `cpu_pct` and frame
+  times, and `GET /api/instances/:id/thumbnail` returns a small preview. The
+  launcher has a Farm view with a thumbnail grid, start farm (1-4), stop all,
+  and open window/start/stop per tile, plus `--view farm`. README "Farm mode"
+  documents it and `scripts/smoke-test.sh` checks the farm API and launcher view.
+
 - Added: `scripts/stream-summary.py <daemon.log>` reads a daemon log and
   prints the stall count, the total and longest stall, the encoded and decoded
   rates, and the share of stream time spent stalled. README "Display

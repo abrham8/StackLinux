@@ -107,6 +107,20 @@ fi
 [[ "$default_prop_output" == *"0 FAIL"* ]] || fail "ramdisk default.prop patch output"
 pass "test-patch-default-prop"
 
+if ! flatpak_output="$(bash "$ROOT/scripts/test-flatpak.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$flatpak_output" >&2
+  fail "flatpak manifest check"
+fi
+[[ "$flatpak_output" == *"PASS"* || "$flatpak_output" == *"SKIP"* ]] || fail "flatpak manifest check output"
+pass "test-flatpak --dry-run"
+
+if ! snap_output="$(bash "$ROOT/scripts/test-snap.sh" --dry-run 2>&1)"; then
+  printf '%s\n' "$snap_output" >&2
+  fail "snap recipe check"
+fi
+[[ "$snap_output" == *"PASS"* || "$snap_output" == *"SKIP"* ]] || fail "snap recipe check output"
+pass "test-snap --dry-run"
+
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
   fail "release and README dry-run"
 fi
@@ -196,6 +210,19 @@ if [ ! -x "$ROOT/build/stacklinux-launcher" ]; then
   pass "build launcher"
 else
   pass "build launcher (already built)"
+fi
+if ! "$ROOT/build/stacklinux-launcher" --help 2>&1 | grep -q -- '--view <instances|farm>'; then
+  fail "launcher farm view route"
+fi
+pass "launcher farm view route (--view farm)"
+if [ "$HAVE_SRC" -eq 1 ]; then
+  grep -Fq '"/api/farm/start"' "$ROOT/launcher/stacklinux-launcher.cpp" ||
+    fail "launcher farm start request"
+  grep -Fq '"/api/farm/stop"' "$ROOT/launcher/stacklinux-launcher.cpp" ||
+    fail "launcher farm stop request"
+  pass "launcher farm start and stop API routes"
+else
+  skip "launcher farm API source check needs launcher/ source"
 fi
 
 if ! boot_timeout_output="$(bash "$ROOT/scripts/test-boot-timeout.sh" --dry-run 2>&1)"; then
@@ -441,3 +468,89 @@ if [ "$code" != "404" ] || [[ "$(cat "$TMP_HOME/response.json")" != *'"error":"i
   fail "POST /api/instances/:id/own-window route"
 fi
 pass "POST /api/instances/:id/own-window route"
+
+http_check "GET /api/farm" GET /api/farm
+if ! python3 - "$TMP_HOME/response.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    data = json.load(source)
+farm = data.get("farm", {})
+defaults = farm.get("defaults", {})
+if defaults.get("cpus") != 1 or defaults.get("mem_mb") != 1536:
+    raise SystemExit(1)
+if not isinstance(farm.get("max_instances"), int) or farm["max_instances"] < 1:
+    raise SystemExit(1)
+if not isinstance(farm.get("kvm"), bool) or not isinstance(farm.get("mem_available_mb"), int):
+    raise SystemExit(1)
+for item in data.get("instances", []):
+    if not str(item.get("mac", "")).startswith("52:54:00:"):
+        raise SystemExit(1)
+    for key in ("state", "boot_progress", "pid", "adb_port", "rss_kb", "cpu_pct", "last_frame_ms"):
+        if key not in item:
+            raise SystemExit(1)
+PY
+then
+  fail "GET /api/farm fields"
+fi
+pass "GET /api/farm defaults and instance farm fields"
+
+code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 5 -X POST \
+  -H 'Content-Type: application/json' -d '{"count":0}' "$API/api/farm/start")"
+if [ "$code" != "400" ] || [[ "$(cat "$TMP_HOME/response.json")" != *'farm count'* ]]; then
+  fail "POST /api/farm/start rejects count 0"
+fi
+pass "POST /api/farm/start rejects an invalid count"
+
+code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 10 -X POST \
+  -H 'Content-Type: application/json' -d '{"count":2}' "$API/api/farm/start")"
+if ! python3 - "$code" "$TMP_HOME/response.json" <<'PY'
+import json
+import sys
+status = int(sys.argv[1])
+with open(sys.argv[2], encoding="utf-8") as source:
+    data = json.load(source)
+if status == 200:
+    items = data.get("instances", [])
+    if not data.get("ok") or len(items) != 2:
+        raise SystemExit(1)
+    ids = {item.get("id") for item in items}
+    ports = {item.get("adb_port") for item in items}
+    macs = {item.get("mac") for item in items}
+    if len(ids) != 2 or len(ports) != 2 or len(macs) != 2:
+        raise SystemExit(1)
+    for item in items:
+        if not item.get("name") or not str(item.get("mac", "")).startswith("52:54:00:"):
+            raise SystemExit(1)
+elif status == 409:
+    message = str(data.get("error", "")).lower()
+    if not any(word in message for word in ("kvm", "memory", "slot")):
+        raise SystemExit(1)
+else:
+    raise SystemExit(1)
+PY
+then
+  fail "POST /api/farm/start count 2"
+fi
+if [ "$code" = "200" ]; then
+  pass "POST /api/farm/start creates 2 instances with unique ports and MACs"
+  http_check "POST /api/farm/stop" POST /api/farm/stop '{}'
+else
+  pass "POST /api/farm/start refuses clearly without KVM slots or memory (HTTP $code)"
+fi
+
+THUMB_ID="$(python3 - "$TMP_HOME/instances.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    items = json.load(source)
+print(items[-1]["id"] if items else "")
+PY
+)"
+[ -n "$THUMB_ID" ] || fail "created instance id for thumbnail test"
+code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 5 \
+  "$API/api/instances/$THUMB_ID/thumbnail")"
+if [ "$code" != "404" ] || [[ "$(cat "$TMP_HOME/response.json")" != *'no frame yet'* ]]; then
+  fail "GET /api/instances/:id/thumbnail without a frame"
+fi
+pass "GET /api/instances/:id/thumbnail without a frame"
