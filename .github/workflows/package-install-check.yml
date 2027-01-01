@@ -199,11 +199,14 @@ jobs:
             # A released PKGBUILD can name a package Arch no longer ships. Drop
             # any name the repos do not have and say which, so the build can go
             # on and the stale release file is still reported.
+            # No single quote may appear below: the whole block is inside one.
             cd /home/builder/pkg
+            Q=$(printf "\047")
+            DEPLINE=$(grep ^depends= PKGBUILD | sed "s/^depends=(//; s/)\$//; s/$Q//g")
             DROPPED=""
-            for dep in $(sed -n "s/^depends=(\(.*\))$/\1/p" PKGBUILD | tr -d "'"); do
+            for dep in $DEPLINE; do
               if ! pacman -Si "$dep" >/dev/null 2>&1; then
-                sed -i "s/ '$dep'//" PKGBUILD
+                sed -i "s/ $Q$dep$Q//" PKGBUILD
                 DROPPED="$DROPPED $dep"
               fi
             done
@@ -211,7 +214,7 @@ jobs:
               echo "NOTE: the released PKGBUILD names packages Arch does not have:$DROPPED"
               echo "NOTE: they were left out of this build; fix the recipe for the next beta"
             fi
-            grep '^depends=' PKGBUILD
+            grep ^depends= PKGBUILD
             # Build first, with the dependency check off: makepkg --noconfirm
             # stops at the first missing runtime dependency, and the package
             # itself only needs copying files. pacman -U then resolves and
