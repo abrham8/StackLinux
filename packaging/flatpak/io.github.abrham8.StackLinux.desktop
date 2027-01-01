@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=StackLinux
-Comment=Android games and apps on your Linux desktop
-Exec=stacklinux
-Icon=io.github.abrham8.StackLinux
-Terminal=false
-Categories=Game;Emulator;

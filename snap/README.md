@@ -1,17 +1,18 @@
-# StackLinux Snap (draft)
+# StackLinux Snap
 
-`snapcraft.yaml` is a draft Snap recipe for StackLinux. It takes the files from
-the released `.deb` of the current beta, so it needs no rebuild of the app.
+`snapcraft.yaml` is the Snap recipe for StackLinux. It takes the files from the
+released `.deb` of the current beta, so it needs no rebuild of the app. The
+`.deb` download is checked against its `sha256`.
 
-**Status: not built or tested yet.** Nobody has run `snapcraft` on this file.
+The package is not published yet. It is built locally or in the
+`packages-extra.yml` workflow.
 
 ## Build it
 
 You need `snapcraft` (installed with `sudo snap install snapcraft --classic`):
 
 ```bash
-cd snap
-snapcraft pack
+snapcraft pack --destructive-mode
 sudo snap install --classic --dangerous stacklinux_0.1.20-beta_amd64.snap
 stacklinux
 ```
@@ -19,9 +20,9 @@ stacklinux
 ## What it does
 
 1. It fetches `StackLinux-<version>-amd64.deb` from the GitHub release and
-   unpacks it.
+   checks the SHA-256.
 2. It moves the app tree from `opt/stacklinux` to `stacklinux` inside the snap.
-3. It patches the launcher so it reads `$SNAP/stacklinux` and copies the tree
+3. It patches the wrapper so it reads `$SNAP/stacklinux` and copies the tree
    to `$SNAP_USER_DATA/package` on first run.
 4. It keeps the desktop entry and the icon.
 
@@ -42,7 +43,7 @@ and the SHA-256 of the `.deb` are in `README.md` under the download list.
 - Does the launcher find QEMU after the copy to `$SNAP_USER_DATA/package`? The
   tree carries `.toolchain/env.sh`, which sets the paths. Check it with
   `stacklinux host-check`.
-- The daemon listens on `127.0.0.1:19400`. Inside a snap that is the host
-  loopback, so the launcher and the daemon talk as usual.
+- The daemon listens on `127.0.0.1:19400`. Inside a classic snap that is the
+  host loopback, so the launcher and the daemon talk as usual.
 - A store upload needs the classic review and a build on the Snap Store
   machines, which must fetch the `.deb` during the build.

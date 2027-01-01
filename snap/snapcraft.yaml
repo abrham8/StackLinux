@@ -1,10 +1,11 @@
 # StackLinux Snap.
 #
-# STATUS: DRAFT. Nobody has run snapcraft on this file, so it is not a working
-# package yet.
+# Takes the files from the released v0.1.20-beta .deb, so the snap needs no
+# rebuild of the app. The .deb is downloaded at build time and checked against
+# its sha256.
 #
 # Build:
-#   snapcraft pack
+#   snapcraft pack --destructive-mode
 # Install the local file:
 #   sudo snap install --classic --dangerous stacklinux_<version>_amd64.snap
 #
@@ -22,12 +23,9 @@ base: core24
 version: '0.1.20-beta'
 summary: Android games and apps on your Linux desktop
 description: |
-  StackLinux runs an Android x86_64 system in a QEMU virtual machine and shows
-  it in a window on your Linux desktop. Each game or app can have its own
-  resizable window next to your other desktop programs.
-
-  The Android image (about 920 MB) downloads on first run and is not part of
-  the snap.
+  StackLinux runs Android in a QEMU virtual machine and shows each app in its
+  own window on your Linux desktop. The Android image (about 920 MB) downloads
+  on first run and is not part of the snap.
 
 grade: devel
 confinement: classic
@@ -61,7 +59,11 @@ parts:
       usr/share/icons/hicolor/256x256/apps/stacklinux.png: usr/share/icons/hicolor/256x256/apps/stacklinux.png
     override-build: |
       craftctl default
-      # The .deb launcher reads /opt/stacklinux. In the snap the app tree is at
-      # $SNAP/stacklinux, and the launcher copies it to STACKLINUX_PKG_DIR.
-      sed -i 's#APP="/opt/stacklinux"#APP="${SNAP:-/snap/stacklinux/current}/stacklinux"#' \
+      # The .deb wrapper reads /opt/stacklinux. In the snap the app tree is at
+      # $SNAP/stacklinux, and the wrapper copies it to STACKLINUX_PKG_DIR.
+      sed -i 's#^APP="/opt/stacklinux"$#APP="$SNAP/stacklinux"#' \
         "$CRAFT_PART_INSTALL/bin/stacklinux"
+      grep -Fq 'APP="$SNAP/stacklinux"' "$CRAFT_PART_INSTALL/bin/stacklinux"
+      # The launcher binary stays in the app tree.
+      test -x "$CRAFT_PART_INSTALL/stacklinux/build/stacklinux-launcher" ||
+        test -x "$CRAFT_PART_INSTALL/stacklinux/bin/stacklinux-launcher"
