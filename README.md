@@ -52,7 +52,10 @@ AppImage. Each run leaves them as the `stacklinux-linux-packages` artifact and
 prints the file name, size and SHA-256 sum. A later step installs the `.deb` in
 a clean `debian:12` container, and another installs the `.rpm` in a clean Fedora
 41 container, then each runs the app once, so a package that builds but cannot
-install fails the job. The package installs the app under
+install fails the job. The `Package install check` workflow tests the public
+download itself: it takes the `.deb` from the release page, installs it with
+apt on a clean Ubuntu 22.04 machine, runs `stacklinux` once and opens the
+launcher on a virtual display. The package installs the app under
 `/opt/stacklinux`, adds the `stacklinux` command, a desktop entry and an icon.
 On first run the app copies itself to `~/.local/share/stacklinux/package/`
 so the user can write logs and data. The Android image is not in the package:

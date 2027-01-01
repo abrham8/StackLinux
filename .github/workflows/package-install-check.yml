@@ -1,0 +1,120 @@
+name: Package install check
+
+# Installs the .deb from the public release page on a clean machine and starts
+# the app from it, so a user can trust the package before downloading it.
+#
+# It checks four things:
+#   1. apt can install the package and every dependency it lists,
+#   2. /usr/bin/stacklinux, the desktop entry and the icon are in place,
+#   3. the launcher copies the app to the user folder and the binaries run,
+#   4. the launcher window opens on a virtual display.
+#
+# The Android image is not part of the package, so no Android boot happens here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to install
+        default: "v0.1.23-beta"
+
+jobs:
+  install:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils imagemagick
+
+      - name: Download the release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "${{ inputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'StackLinux-*-amd64.deb' \
+            --dir dl
+          ls -l dl
+          sha256sum dl/*.deb
+
+      - name: apt install the package
+        run: |
+          set -euo pipefail
+          DEB="$(ls dl/StackLinux-*-amd64.deb | head -1)"
+          sudo apt-get install -y --no-install-recommends "$PWD/$DEB" 2>&1 | tee logs-apt.txt
+          dpkg -s stacklinux | sed -n '1,12p'
+
+      - name: Files are in place
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/stacklinux || { echo "no /usr/bin/stacklinux"; exit 1; }
+          test -f /usr/share/applications/stacklinux.desktop || { echo "no desktop entry"; exit 1; }
+          test -f /usr/share/icons/hicolor/256x256/apps/stacklinux.png || { echo "no icon"; exit 1; }
+          test -d /opt/stacklinux || { echo "no /opt/stacklinux"; exit 1; }
+          echo "package files are in place"
+          du -sh /opt/stacklinux
+
+      - name: First run copies the app and the binaries run
+        run: |
+          set -uo pipefail
+          export HOME="$PWD/home"
+          mkdir -p "$HOME"
+          # First run copies /opt/stacklinux into the user data folder.
+          /usr/bin/stacklinux shell bash -c 'echo "data dir: $PWD"; ls bin build | head -20' 2>&1 | tee logs-firstrun.txt
+          grep -q "first run, copying" logs-firstrun.txt || { echo "the launcher skipped the first-run copy"; exit 1; }
+          /usr/bin/stacklinux shell bash -c 'bash bin/stacklinuxd --version' 2>&1 | tee logs-daemon-version.txt
+          grep -q "stacklinuxd" logs-daemon-version.txt || { echo "stacklinuxd did not report a version"; exit 1; }
+          /usr/bin/stacklinux shell bash -c 'test -x build/stacklinux-launcher && test -x build/stacklinux-viewer && echo "launcher and viewer are executable"' 2>&1 | tee -a logs-daemon-version.txt
+
+      - name: The launcher window opens
+        run: |
+          set -uo pipefail
+          export HOME="$PWD/home"
+          (Xvfb :99 -screen 0 1280x900x24 -nolisten tcp > logs-xvfb.txt 2>&1 &)
+          sleep 3
+          test -S /tmp/.X11-unix/X99 || { echo "no X display"; cat logs-xvfb.txt; exit 1; }
+          export DISPLAY=:99
+          (timeout 90 /usr/bin/stacklinux launcher > logs-launcher.txt 2>&1 &)
+          FOUND=0
+          for i in $(seq 1 30); do
+            if xdotool search --name StackLinux > logs-windows.txt 2>/dev/null; then
+              if [ -s logs-windows.txt ]; then FOUND=1; break; fi
+            fi
+            sleep 2
+          done
+          xdotool search --name . getwindowname %@ > logs-all-windows.txt 2>/dev/null || true
+          cat logs-all-windows.txt || true
+          if [ "$FOUND" -ne 1 ]; then
+            echo "no StackLinux window after 60 s"
+            tail -30 logs-launcher.txt
+            exit 1
+          fi
+          WID="$(head -1 logs-windows.txt)"
+          echo "launcher window id $WID: $(xdotool getwindowname "$WID")"
+          import -window root logs-installed-launcher.png
+          test -s logs-installed-launcher.png || { echo "no screenshot"; exit 1; }
+          curl -fsS -m 10 http://127.0.0.1:19400/api/status | head -c 2000 | tee logs-status.json || true
+          echo "the installed package opens the launcher"
+
+      - name: Stop the daemon
+        if: always()
+        run: |
+          curl -fsS -m 20 -X POST http://127.0.0.1:19400/api/shutdown || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: package-install-check
+          path: |
+            logs-*.txt
+            logs-*.json
+            logs-*.png
+            home/.local/share/stacklinux/**/logs/*.log
+          if-no-files-found: warn

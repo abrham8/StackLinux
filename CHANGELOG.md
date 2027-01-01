@@ -5,6 +5,17 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: a "Package install check" workflow tests the public download, not
+  just a fresh build. It takes the `.deb` from the release page, installs it
+  with apt on a clean Ubuntu 22.04 machine, checks the files and the first-run
+  copy, runs `stacklinux` and opens the launcher on a virtual display, then
+  keeps a picture of the installed launcher. Use it before telling anyone to
+  download a beta.
+
+- Fixed: the Farm view check used `actions/upload-artifact@v4`, which GitHub
+  now forces onto Node.js 24 and reports a warning on every run. It uses v5,
+  like the other workflows.
+
 - Boot check preflight now fails in seconds on a host that is far too slow
 (400+ ns/iter) instead of burning the 12 minute boot cap, so the retry
 workflow asks for a fresh runner sooner.
