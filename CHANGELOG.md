@@ -5,6 +5,10 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Docs: README "Known limits" now says that ARM-only apps run on the Android 9
+  image through Intel Houdini, with the cloud result, and that the libndk route
+  still needs an Android 11 or newer guest.
+
 - Added: Farm mode. The daemon has `POST /api/farm/start` (count and optional
   cpus/mem_mb, default 1 vCPU and 1536 MB each), `POST /api/farm/stop` and
   `GET /api/farm`, and refuses with a clear message when KVM is not usable,
