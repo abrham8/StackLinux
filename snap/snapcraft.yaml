@@ -1,0 +1,69 @@
+# StackLinux Snap.
+#
+# Takes the files from the released v0.1.20-beta .deb, so the snap needs no
+# rebuild of the app. The .deb is downloaded at build time and checked against
+# its sha256.
+#
+# Build:
+#   snapcraft pack --destructive-mode
+# Install the local file:
+#   sudo snap install --classic --dangerous stacklinux_<version>_amd64.snap
+#
+# Why classic confinement: StackLinux runs QEMU, needs /dev/kvm, opens an X11
+# window and reads APK files from the home folder. The strict confinement
+# interfaces cannot give a bundled QEMU what it needs. Classic confinement needs
+# a manual review before the Snap Store accepts it.
+#
+# The Android image is not in the snap. The app downloads it on first run, the
+# same as the AppImage, the .deb, the .rpm and the Arch package.
+
+name: stacklinux
+title: StackLinux
+base: core24
+version: '0.1.20-beta'
+summary: Android games and apps on your Linux desktop
+description: |
+  StackLinux runs Android in a QEMU virtual machine and shows each app in its
+  own window on your Linux desktop. The Android image (about 920 MB) downloads
+  on first run and is not part of the snap.
+
+grade: devel
+confinement: classic
+
+platforms:
+  amd64:
+
+apps:
+  stacklinux:
+    command: bin/stacklinux
+    desktop: usr/share/applications/stacklinux.desktop
+    environment:
+      # The launcher copies the read-only app tree here on first run.
+      STACKLINUX_PKG_DIR: $SNAP_USER_DATA/package
+      # QEMU inside the app tree, not a host copy.
+      PATH: $SNAP/stacklinux/bin:$SNAP/usr/sbin:$SNAP/usr/bin:$PATH
+
+parts:
+  stacklinux:
+    # Take the files from the released .deb, so the snap needs no rebuild.
+    # update: the url and the sha256 of the .deb in README.md
+    source: https://github.com/abrham8/StackLinux/releases/download/v0.1.20-beta/StackLinux-v0.1.20-beta-amd64.deb
+    source-type: deb
+    source-checksum: sha256/f1d389cdf97e91d2989717c80c14bea5c144b631e256bc43749f4fa8850af946
+    plugin: dump
+    organize:
+      opt/stacklinux: stacklinux
+      usr/bin/stacklinux: bin/stacklinux
+      usr/share/applications/stacklinux.desktop: usr/share/applications/stacklinux.desktop
+      usr/share/icons/hicolor/256x256/apps/stacklinux.png: usr/share/icons/hicolor/256x256/apps/stacklinux.png
+    override-build: |
+      craftctl default
+      # The .deb wrapper reads /opt/stacklinux. In the snap the app tree is at
+      # $SNAP/stacklinux, and the wrapper copies it to STACKLINUX_PKG_DIR.
+      # organize runs after build, so the wrapper is still at usr/bin here.
+      sed -i 's#^APP="/opt/stacklinux"$#APP="$SNAP/stacklinux"#' \
+        "$CRAFT_PART_INSTALL/usr/bin/stacklinux"
+      grep -Fq 'APP="$SNAP/stacklinux"' "$CRAFT_PART_INSTALL/usr/bin/stacklinux"
+      # The launcher binary stays in the app tree.
+      test -x "$CRAFT_PART_INSTALL/opt/stacklinux/build/stacklinux-launcher" ||
+        test -x "$CRAFT_PART_INSTALL/opt/stacklinux/bin/stacklinux-launcher"
