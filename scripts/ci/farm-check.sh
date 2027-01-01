@@ -68,26 +68,38 @@ say "farm check: started $ID"
 DEADLINE=$(( $(date +%s) + WAIT_MIN * 60 ))
 STATE=""
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+  # The state lives under "instance" in the reply, not at the top level.
   STATE="$(curl -fsS -m 20 "$URL/api/instances/$ID" 2>/dev/null \
-    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("state",""))' 2>/dev/null || echo '')"
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("instance",{}).get("state",""))' 2>/dev/null || echo '')"
   say "farm check: $ID state=${STATE:-?} at $(date -u +%H:%M:%S)"
   case "$STATE" in
     online) break ;;
-    stopped|error) fail "$ID ended in state $STATE" ;;
+    offline|stopped|error) fail "$ID ended in state $STATE" ;;
   esac
-  sleep 30
+  sleep 20
 done
-[ "$STATE" = "online" ] || fail "$ID did not come online in $WAIT_MIN minutes (last state ${STATE:-unknown})"
+if [ "$STATE" != "online" ]; then
+  say "farm now: $(curl -fsS -m 20 "$URL/api/farm" 2>/dev/null || echo unavailable)"
+  tail -n 20 "$LOG" >/dev/null 2>&1 || true
+  fail "$ID did not come online in $WAIT_MIN minutes (last state ${STATE:-unknown})"
+fi
 
 # 5. The launcher reads one thumbnail per instance, about one frame per second.
 # The endpoint answers a raw RGB image (width x height x 3 bytes) and puts the
 # size in X-Width and X-Height, so check the size matches and the picture is
 # not an empty black box.
 HEADERS="logs/farm-thumb.headers"
-CODE="$(curl -sS -o logs/farm-thumb.rgb -D "$HEADERS" -m 30 -w '%{http_code}' \
-  "$URL/api/instances/$ID/thumbnail" 2>/dev/null || echo 000)"
-say "farm check: thumbnail http $CODE, $(stat -c %s logs/farm-thumb.rgb 2>/dev/null || echo 0) bytes"
-[ "$CODE" = "200" ] || fail "thumbnail gave http $CODE (want 200)"
+# The endpoint answers 404 until the guest has sent its first frame, so give it
+# a couple of minutes after online instead of failing on the first try.
+THUMB_DEADLINE=$(( $(date +%s) + 120 ))
+while :; do
+  CODE="$(curl -sS -o logs/farm-thumb.rgb -D "$HEADERS" -m 30 -w '%{http_code}' \
+    "$URL/api/instances/$ID/thumbnail" 2>/dev/null || echo 000)"
+  say "farm check: thumbnail http $CODE, $(stat -c %s logs/farm-thumb.rgb 2>/dev/null || echo 0) bytes"
+  [ "$CODE" = "200" ] && break
+  [ "$(date +%s)" -lt "$THUMB_DEADLINE" ] || fail "thumbnail gave http $CODE (want 200)"
+  sleep 10
+done
 grep -qi 'content-type: application/octet-stream' "$HEADERS" || fail "thumbnail is not served as raw RGB bytes"
 TW="$(grep -i '^x-width:' "$HEADERS" | tr -dc '0-9')"
 TH="$(grep -i '^x-height:' "$HEADERS" | tr -dc '0-9')"
@@ -131,7 +143,7 @@ say "PASS: farm mode started, showed and stopped a real instance"
   echo ""
   echo "- started \`$ID\` (1 vCPU, $MEM_MB MB) through \`POST /api/farm/start\`"
   echo "- instance reached state online"
-  echo "- thumbnail served as a raw RGB image (160x120, 57,600 bytes)"
+  echo "- thumbnail served as a raw RGB image (${TW}x${TH}, $SIZE bytes)"
   echo "- \`POST /api/farm/stop\` left 0 running instances"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 exit 0
