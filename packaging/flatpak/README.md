@@ -1,28 +1,33 @@
-# StackLinux Flatpak (draft)
+# StackLinux Flatpak
 
-`io.github.abrham8.StackLinux.yml` is a draft Flatpak manifest for StackLinux.
-It takes the files from the released `.deb` of the current beta, so it needs no
-rebuild of the app.
+`io.github.abrham8.StackLinux.yml` is the Flatpak manifest for StackLinux.
+It takes the files from the released `.deb` of the current beta, so it needs
+no rebuild of the app. The `.deb` download is checked against its `sha256`.
 
-**Status: not built or tested yet.** Nobody has run `flatpak-builder` on this
-manifest. Treat it as a starting point, not a working package.
+The package is not published yet. It is built locally or in the
+`packages-extra.yml` workflow.
 
 ## Build it
 
-You need `flatpak-builder` and the `org.freedesktop.Sdk` 24.08 runtime:
+You need `flatpak-builder` and the `org.freedesktop.Platform` and
+`org.freedesktop.Sdk` 24.08 runtimes (from Flathub):
 
 ```bash
-flatpak-builder --user --install --force-clean build-dir \
-  packaging/flatpak/io.github.abrham8.StackLinux.yml
+flatpak-builder --disable-rofiles-fuse --repo=/tmp/repo --force-clean \
+  /tmp/build packaging/flatpak/io.github.abrham8.StackLinux.yml
+flatpak build-bundle /tmp/repo stacklinux.flatpak io.github.abrham8.StackLinux
+flatpak install --user stacklinux.flatpak
 flatpak run io.github.abrham8.StackLinux
 ```
 
 ## What it does
 
-1. It fetches `StackLinux-<version>-amd64.deb` from the GitHub release.
+1. It fetches `StackLinux-<version>-amd64.deb` from the GitHub release and
+   checks the SHA-256.
 2. It unpacks the app tree into `/app/stacklinux`.
 3. It installs the launcher as `/app/bin/stacklinux` and points it at
    `/app/stacklinux`, because `/opt/stacklinux` is where the `.deb` puts it.
+   The launcher binary stays in the app tree.
 4. It installs the desktop entry and the icon under the app id
    `io.github.abrham8.StackLinux`.
 
@@ -34,13 +39,12 @@ the same as every other package.
 Change two lines in the manifest: the `url` and the `sha256` of the `.deb`.
 Both are in `README.md` under the download list.
 
-## Open questions for a real package
+## Notes for a real package
 
-- Does QEMU get `/dev/kvm` inside the sandbox with `--device=all`? The host
-  needs the `org.freedesktop.Platform` runtime and a readable `/dev/kvm`.
-- The launcher listens on `127.0.0.1:19400`. Loops back inside the sandbox, so
-  other apps on the host cannot talk to the daemon. That is fine for the
-  launcher in the same sandbox.
+- `--device=all` lets QEMU open `/dev/kvm` when the host allows it. Without it
+  QEMU runs in software.
+- The launcher listens on `127.0.0.1:19400`. That is inside the sandbox, so the
+  launcher and the daemon talk as usual.
 - Logs and the app data land in `~/.var/app/io.github.abrham8.StackLinux/data/stacklinux/`.
   The README paths that say `~/.local/share/stacklinux` do not apply inside
   Flatpak.

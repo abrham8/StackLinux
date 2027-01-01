@@ -1,11 +1,13 @@
 # StackLinux Flatpak manifest.
 #
-# STATUS: DRAFT. This manifest has not been built or tested yet. It takes the
-# files from the released .deb, so it needs no rebuild of the app.
+# It takes the files from the released v0.1.20-beta .deb, so it needs no
+# rebuild of the app. The .deb is downloaded at build time and checked against
+# its sha256.
 #
 # Build (needs flatpak-builder and the org.freedesktop.Sdk 24.08 runtime):
-#   flatpak-builder --user --install --force-clean build-dir \
-#     packaging/flatpak/io.github.abrham8.StackLinux.yml
+#   flatpak-builder --disable-rofiles-fuse --repo=/tmp/repo --force-clean \
+#     /tmp/build packaging/flatpak/io.github.abrham8.StackLinux.yml
+#   flatpak build-bundle /tmp/repo stacklinux.flatpak io.github.abrham8.StackLinux
 #
 # When a new beta comes out, change the two lines marked "update": the url and
 # the sha256 of the .deb in README.md.
@@ -40,19 +42,22 @@ modules:
         # update: the .deb of the current beta (README.md names it and its sum)
         url: https://github.com/abrham8/StackLinux/releases/download/v0.1.20-beta/StackLinux-v0.1.20-beta-amd64.deb
         sha256: f1d389cdf97e91d2989717c80c14bea5c144b631e256bc43749f4fa8850af946
-        dest: StackLinux.deb
         dest-filename: StackLinux.deb
       - type: file
         path: io.github.abrham8.StackLinux.desktop
+      - type: file
+        path: io.github.abrham8.StackLinux.png
     build-commands:
       # Unpack the .deb. It holds /opt/stacklinux, /usr/bin/stacklinux, the
       # desktop entry and the icon.
       - mkdir -p debroot && (cd debroot && ar x ../StackLinux.deb && tar xf data.tar.*)
       # The app tree goes into /app/stacklinux, which is read only at run time.
-      # The launcher copies it to $XDG_DATA_HOME on first run.
+      # The launcher copies it to $XDG_DATA_HOME on first run. The launcher
+      # binary is under launcher/, bin/ and build/ inside this tree.
       - mkdir -p /app/stacklinux && cp -a debroot/opt/stacklinux/. /app/stacklinux/
-      # The .deb launcher reads /opt/stacklinux; point it at /app/stacklinux.
+      - test -x /app/stacklinux/build/stacklinux-launcher || test -x /app/stacklinux/bin/stacklinux-launcher
+      # The .deb wrapper reads /opt/stacklinux; point it at /app/stacklinux.
       - install -Dpm755 debroot/usr/bin/stacklinux /app/bin/stacklinux
       - sed -i 's#/opt/stacklinux#/app/stacklinux#g' /app/bin/stacklinux
       - install -Dpm644 io.github.abrham8.StackLinux.desktop /app/share/applications/io.github.abrham8.StackLinux.desktop
-      - install -Dpm644 debroot/usr/share/icons/hicolor/256x256/apps/stacklinux.png /app/share/icons/hicolor/256x256/apps/io.github.abrham8.StackLinux.png
+      - install -Dpm644 io.github.abrham8.StackLinux.png /app/share/icons/hicolor/256x256/apps/io.github.abrham8.StackLinux.png
