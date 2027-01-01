@@ -192,6 +192,12 @@ jobs:
           docker run --rm -v "$PWD/dl:/dl:ro" archlinux:latest bash -lc '
             set -uo pipefail
             pacman -Syu --noconfirm --needed base-devel 2>&1 | tail -3
+            # makepkg --noconfirm stops when a runtime dependency is missing, so
+            # install the same list the PKGBUILD names before the build.
+            pacman -S --noconfirm --needed glibc gcc-libs zlib openssl gnutls \
+              systemd-libs acl attr libselinux libcap pcre2 libxml2 zstd lz4 libffi \
+              gmp nettle libgcrypt libgpg-error libtasn1 libidn2 libunistring \
+              p11-kit libxft fontconfig freetype2 python curl 2>&1 | tail -3
             useradd -m builder
             mkdir -p /home/builder/pkg
             cp /dl/PKGBUILD /dl/stacklinux-*-x86_64.tar.gz /home/builder/pkg/
