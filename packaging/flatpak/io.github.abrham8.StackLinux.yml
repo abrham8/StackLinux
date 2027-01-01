@@ -1,6 +1,6 @@
 # StackLinux Flatpak manifest.
 #
-# It takes the files from the released v0.1.22-beta .deb, so it needs no
+# It takes the files from the released v0.1.23-beta .deb, so it needs no
 # rebuild of the app. The .deb is downloaded at build time and checked against
 # its sha256.
 #
@@ -44,8 +44,8 @@ modules:
     sources:
       - type: file
         # update: the .deb of the current beta (README.md names it and its sum)
-        url: https://github.com/abrham8/StackLinux/releases/download/v0.1.22-beta/StackLinux-v0.1.22-beta-amd64.deb
-        sha256: b00c5145a1ac59b1db02f2c0fdf40b2906130b4a78fa9f9133cfed6d00de6cc6
+        url: https://github.com/abrham8/StackLinux/releases/download/v0.1.23-beta/StackLinux-v0.1.23-beta-amd64.deb
+        sha256: 834494dccff3d1f266cecf0b09741c1ef641f28ea5b7165854216654b4ec1a67
         dest-filename: StackLinux.deb
       - type: file
         path: io.github.abrham8.StackLinux.desktop

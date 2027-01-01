@@ -9,22 +9,23 @@ use keyboard and mouse), but it is not ready for regular gaming use yet.
 
 ## Download the beta
 
-The current beta is **StackLinux beta 0.1.22**:
-<https://github.com/abrham8/StackLinux/releases/tag/v0.1.22-beta>
+The current beta is **StackLinux beta 0.1.23**:
+<https://github.com/abrham8/StackLinux/releases/tag/v0.1.23-beta>
 
-This beta makes the guest boot correct on every host CPU, and proves it on a
-real AMD machine. Before this beta, an AMD host got an Intel CPU name under
-KVM, and Android then died in a crash loop, so the guest never came online.
-The release also carries the Linux packages: a `.deb`, an `.rpm` and an
-Arch `PKGBUILD`, next to the AppImage and the tarball. The Flatpak and Snap
-recipes now build on a GitHub runner, but they are drafts and are not published
-as files here.
+This beta fixes farm mode. Two farm instances no longer pick the same VNC
+display, so both pictures work. The first thumbnail request no longer comes
+back empty: the daemon now waits for the first frame. Boot check 214 proves
+both fixes: two instances started, both came online, and both answered the
+first picture request with a full frame. The release also carries the Linux
+packages: a `.deb`, an `.rpm` and an Arch `PKGBUILD`, next to the AppImage and
+the tarball. The Flatpak and Snap recipes build on a GitHub runner, but they
+are drafts and are not published as files here.
 
-**AppImage.** Download `StackLinux-v0.1.22-beta-x86_64.AppImage` and make it
+**AppImage.** Download `StackLinux-v0.1.23-beta-x86_64.AppImage` and make it
 executable (`chmod +x`). It needs FUSE to run; without FUSE, start it with
 `--appimage-extract-and-run`.
 
-SHA-256: `51b52442d72f75e0fd86accb49945fa6a993c98c684ab27db97a16a3692d1ff4`
+SHA-256: `8bb0a63c95f7767290bcf4ae1600ff0286c4bada1835d7ea83b68a86436bad40`
 
 **Tarball.** Download `stacklinux-beta-20270101.tar.gz`, unpack it and follow
 `RUN-ME.md`. The Android 9 image (about 920 MB) is downloaded during the first
@@ -32,19 +33,19 @@ setup. The package also carries the source, so the self test and a rebuild work
 inside it. The prebuilt binaries are built on Ubuntu 22.04, so they need only
 glibc 2.35, the same as the AppImage.
 
-SHA-256: `c8aabecb45fac3f59e60357771c8379aeabd5dccf52726aa9d1752c5ccc01fa4`
+SHA-256: `97ba94e5b704be916f776e14891b12956fb3ba292fb69ed904db0ef356f18262`
 
 **Linux packages.** The beta release also carries a `.deb`, an `.rpm` and an
 Arch `PKGBUILD`, built from the same staged app tree as the AppImage:
 
-- `StackLinux-v0.1.22-beta-amd64.deb` (96,344,400 bytes)
-  SHA-256: `b00c5145a1ac59b1db02f2c0fdf40b2906130b4a78fa9f9133cfed6d00de6cc6`
-- `StackLinux-v0.1.22-beta-1.x86_64.rpm` (131,176,923 bytes)
-  SHA-256: `4e2b62497bae482438b8c13017046d644808a7ad8c7a38bbcb5174701fb6eb07`
-- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.22-beta-x86_64.tar.gz`
-  (131,562,045 bytes) as its source
-  SHA-256: `ab33c9b636ff26aeeee5edab03c0913cc0a5eaca4c948e7ab15b0e2800bfc2df`
-  and `abbac663c44b809255e3b1cac9f5336f8c4a6f39bf74fff15cf38f9960f8d6d6`
+- `StackLinux-v0.1.23-beta-amd64.deb` (96,347,240 bytes)
+  SHA-256: `834494dccff3d1f266cecf0b09741c1ef641f28ea5b7165854216654b4ec1a67`
+- `StackLinux-v0.1.23-beta-1.x86_64.rpm` (131,181,521 bytes)
+  SHA-256: `ede9b6377c05b8dfbd6e2fe6a2cc4244fb94d71c524b7035db83c41ae8ccfcc7`
+- `PKGBUILD` (1,153 bytes) with `stacklinux-v0.1.23-beta-x86_64.tar.gz`
+  (131,574,087 bytes) as its source
+  SHA-256: `575bab5b650b0504532fd0b8eb62b5ebaaa9354d94c2627c0afc6d97a0ad4a74`
+  and `356c6d9597dc9c4740e6adf6e7b315a009fcd586968014f9c8b86fed2dfe14f9`
 
 The `Linux packages` workflow builds them from the same staged app tree as the
 AppImage. Each run leaves them as the `stacklinux-linux-packages` artifact and
@@ -109,7 +110,7 @@ Check that this download section matches the real release and the file:
 
 ```sh
 bash scripts/check-release.sh             # newest beta release, downloads the asset
-bash scripts/check-release.sh v0.1.22-beta  # one tag
+bash scripts/check-release.sh v0.1.23-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
