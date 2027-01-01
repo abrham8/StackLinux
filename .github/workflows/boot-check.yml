@@ -377,6 +377,21 @@ jobs:
             ps -o pid,stat,%cpu,etime,cmd -C qemu-system-x86_64 2>/dev/null || echo "no qemu process"
             echo "--- daemon log tail:"
             tail -40 logs/daemon.out 2>/dev/null || true
+            # A guest that boots its kernel but restarts the Android framework
+            # looks like a host wedge from outside: qemu burns CPU, the console
+            # keeps printing and the state stays booting (run 209, three
+            # attempts). The serial log shows why: repeated Fatal signals and
+            # SystemServer starts. Count them here so the step says it plainly.
+            echo "--- guest framework health (serial.log):"
+            if [ -r "$CONSOLE_LOG" ]; then
+              echo "fatal_signals=$(grep -c 'Fatal signal' "$CONSOLE_LOG" 2>/dev/null || true)"
+              echo "system_server_starts=$(grep -c 'I SystemServer: ' "$CONSOLE_LOG" 2>/dev/null || true)"
+              echo "guest_uptime_last=$(grep -o '\[ *[0-9]*\.[0-9]*\]' "$CONSOLE_LOG" 2>/dev/null | tail -1 || true)"
+              echo "--- last fatal signals:"
+              grep 'Fatal signal' "$CONSOLE_LOG" 2>/dev/null | tail -10 || true
+            else
+              echo "no serial log"
+            fi
             exit 1
           fi
 
