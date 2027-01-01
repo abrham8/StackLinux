@@ -1174,7 +1174,12 @@ static void boot_flow(Instance* I) {
                            "-kernel", kernel, "-initrd", initrd, "-append", append,
                            "-drive", "if=none,id=data,file=" + data_img + ",format=raw,cache=unsafe",
                            "-device", "virtio-blk-pci,drive=data,addr=0x3",
-                           "-drive", "if=none,id=sys,file=" + sysdisk + ",format=raw,cache=unsafe",
+                           // The system disk is one shared image for every instance on the
+                           // host. QEMU's default write lock made the second instance fail
+                           // with "Failed to get write lock" (first farm run, 2027-01-01), so
+                           // the disk is opened through a temporary snapshot: the guest sees
+                           // the same read-only system and nothing it writes reaches the file.
+                           "-drive", "if=none,id=sys,file=" + sysdisk + ",format=raw,cache=unsafe,snapshot=on,file.locking=off",
                            "-device", "virtio-blk-pci,drive=sys,addr=0x4",
                            "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:" + std::to_string(I->adb_port) + "-10.0.2.15:5555",
                            "-device", "virtio-net-pci,netdev=net0,addr=0x5,mac=" + sl::instance_mac(I->id)});
