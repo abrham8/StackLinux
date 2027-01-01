@@ -9,6 +9,14 @@ Every release here is a beta. Download the newest beta tarball from the
 (400+ ns/iter) instead of burning the 12 minute boot cap, so the retry
 workflow asks for a fresh runner sooner.
 
+- Added: the Farm view now has a screen check. A new "Farm view check"
+  workflow opens the real launcher on the Farm view against a mock daemon
+  (`scripts/ci/mock-farm-server.py`, so no KVM is needed), takes a picture of
+  the window with `scripts/ci/farm-view-shot.sh`, and fails when the picture is
+  blank, has no accent green, or has no live thumbnails. The first run passed
+  (run 53185125855, 40,374 colours, 4.9% saturated pixels, live previews on
+  both running tiles). The picture is in `docs/farm-view.png`.
+
 ## v0.1.23-beta
 
 - Verified: the farm path is clean end to end on a real host (Boot check 214,

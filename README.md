@@ -331,6 +331,12 @@ memory, CPU and the age of the last frame. The buttons are **Open window**,
 **Start** and **Stop**. **Open window** still opens the instance in its own
 resizable desktop window, so games keep the per-game window.
 
+![The Farm view](docs/farm-view.png)
+
+That picture comes from the "Farm view check" workflow, which opens the real
+launcher on the Farm view against a mock daemon and takes a picture of the
+window, so the view itself is checked on every push to main.
+
 Every farm instance gets its own name, data disk, adb port, scrcpy port and MAC
 address. The defaults are 1 vCPU and 1536 MB RAM per instance, so 3 or 4
 instances fit on a 16 GB laptop. Set `SL_FARM_MAX` to change the farm limit
