@@ -192,19 +192,18 @@ jobs:
           docker run --rm -v "$PWD/dl:/dl:ro" archlinux:latest bash -lc '
             set -uo pipefail
             pacman -Syu --noconfirm --needed base-devel 2>&1 | tail -3
-            # makepkg --noconfirm stops when a runtime dependency is missing, so
-            # install the same list the PKGBUILD names before the build.
-            pacman -S --noconfirm --needed glibc gcc-libs zlib openssl gnutls \
-              systemd-libs acl attr libselinux libcap pcre2 libxml2 zstd lz4 libffi \
-              gmp nettle libgcrypt libgpg-error libtasn1 libidn2 libunistring \
-              p11-kit libxft fontconfig freetype2 python curl 2>&1 | tail -3
+            # Build first, with the dependency check off: makepkg --noconfirm
+            # stops at the first missing runtime dependency, and the package
+            # itself only needs copying files. pacman -U then resolves and
+            # installs the real dependency list from the PKGBUILD.
             useradd -m builder
             mkdir -p /home/builder/pkg
             cp /dl/PKGBUILD /dl/stacklinux-*-x86_64.tar.gz /home/builder/pkg/
             chown -R builder:builder /home/builder/pkg
-            su builder -c "cd /home/builder/pkg && makepkg --noconfirm" 2>&1 | tee /tmp/build.txt | tail -15
+            su builder -c "cd /home/builder/pkg && makepkg --nodeps --noconfirm" 2>&1 | tee /tmp/build.txt | tail -15
             ls -l /home/builder/pkg/*.pkg.tar.* || { echo "makepkg made no package"; exit 1; }
-            pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.* 2>&1 | tail -5
+            pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.* 2>&1 | tee /tmp/install.txt | tail -20
+            pacman -Q stacklinux || { echo "stacklinux is not registered as installed"; exit 1; }
             test -x /usr/bin/stacklinux || { echo "no /usr/bin/stacklinux"; exit 1; }
             test -f /usr/share/applications/stacklinux.desktop || { echo "no desktop entry"; exit 1; }
             test -d /opt/stacklinux || { echo "no /opt/stacklinux"; exit 1; }
