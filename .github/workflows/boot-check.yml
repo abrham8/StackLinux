@@ -138,12 +138,21 @@ jobs:
           if [ "${SPEED%%.*}" -gt 200 ] 2>/dev/null; then
             echo "preflight warning: this host is slow (200+ ns/iter); the guest may boot late or time out"
           fi
+          # A very slow host cannot boot the guest inside the 12 minute cap. It
+          # only burns that whole cap and then fails, and the retry workflow
+          # starts a fresh runner anyway, so fail here in seconds and let the
+          # retry do its job. Normal hosts measure well under 200 ns/iter, so
+          # 400 is far outside the normal range and safe to reject.
+          if [ "${SPEED%%.*}" -ge 400 ] 2>/dev/null; then
+            echo "preflight failed: this host is far too slow (${SPEED} ns/iter, limit 400); the guest would burn the 12 minute boot cap, so ask the retry for a fresh runner"
+            exit 1
+          fi
           {
             echo "### Boot check preflight"
             echo ""
             echo "- host CPU: ${VENDOR:-unknown} ${MODEL:-unknown}"
             echo "- nproc: $(nproc)"
-            echo "- host speed: ${SPEED} ns/iter"
+            echo "- host speed: ${SPEED} ns/iter (limit 400)"
             if [ "${VENDOR:-}" != "GenuineIntel" ]; then
               echo "- note: non-Intel host, allowed to run (warning only)"
             fi

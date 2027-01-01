@@ -5,7 +5,9 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
-- Nothing yet.
+- Boot check preflight now fails in seconds on a host that is far too slow
+(400+ ns/iter) instead of burning the 12 minute boot cap, so the retry
+workflow asks for a fresh runner sooner.
 
 ## v0.1.23-beta
 
