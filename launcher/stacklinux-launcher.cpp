@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -165,6 +166,13 @@ struct Instance {
   int height = 0;
   int cpus = 0;
   int mem_mb = 0;
+  std::string mac;
+  int boot_progress = 0;
+  int pid = 0;
+  int adb_port = 0;
+  double cpu_pct = 0.0;
+  long long rss_kb = -1;
+  long long last_frame_age_ms = -1;
 };
 
 struct App {
@@ -203,6 +211,8 @@ bool g_name_focused = false;
 bool g_search_focused = false;
 bool g_own_window_mode = false;
 bool g_show_instances = true;
+bool g_farm_view = false;
+int g_farm_count = 2;
 int g_tab = 0;
 bool g_action_pending = false;
 bool g_action_reported = false;
@@ -226,6 +236,18 @@ struct ActionResult {
 std::shared_ptr<ActionResult> g_action_result;
 std::shared_ptr<AppsResult> g_apps_result;
 bool g_apps_pending = false;
+
+constexpr int kThumbWidth = 160;
+constexpr int kThumbHeight = 120;
+struct ThumbImage {
+  int width = 0;
+  int height = 0;
+  std::vector<unsigned char> rgb;
+};
+std::mutex g_thumb_mutex;
+std::map<std::string, ThumbImage> g_thumbs;
+std::atomic<bool> g_thumb_fetch_active{false};
+std::atomic<bool> g_thumb_updated{false};
 
 std::string json_escape(const std::string& input) {
   std::string result;
@@ -365,6 +387,22 @@ int json_integer(const Json& value) {
              : 0;
 }
 
+int json_count(const Json& value, int fallback = 0) {
+  if (value.type != 'p') return fallback;
+  char* end = nullptr;
+  long number = std::strtol(value.text.c_str(), &end, 10);
+  return end != value.text.c_str() && *end == '\0' && number >= -2147483647L && number <= 2147483647L
+             ? static_cast<int>(number)
+             : fallback;
+}
+
+double json_double(const Json& value, double fallback = 0.0) {
+  if (value.type != 'p') return fallback;
+  char* end = nullptr;
+  double number = std::strtod(value.text.c_str(), &end);
+  return end != value.text.c_str() && *end == '\0' ? number : fallback;
+}
+
 std::vector<int> filtered_instances() {
   std::vector<int> matches;
   std::string query = g_search;
@@ -478,7 +516,11 @@ bool refresh_instances(bool force_apps = false) {
                          json_string(item.get("backend"), "qemu"),
                          json_string(item.get("renderer")),
                          json_integer(item.get("width")), json_integer(item.get("height")),
-                         json_integer(item.get("cpus")), json_integer(item.get("mem_mb"))});
+                         json_integer(item.get("cpus")), json_integer(item.get("mem_mb")),
+                         json_string(item.get("mac")), json_count(item.get("boot_progress")),
+                         json_count(item.get("pid")), json_count(item.get("adb_port")),
+                         json_double(item.get("cpu_pct")), (long long)json_count(item.get("rss_kb"), -1),
+                         (long long)json_count(item.get("last_frame_age_ms"), -1)});
     }
   }
   g_instances = std::move(updated);
@@ -700,9 +742,7 @@ std::vector<std::string> viewer_candidates() {
   return out;
 }
 
-void run_viewer() {
-  if (g_selected < 0 || g_selected >= static_cast<int>(g_instances.size())) return;
-  const std::string id = g_instances[g_selected].id;
+void run_viewer_by_id(const std::string& id) {
   pid_t child = fork();
   if (child == 0) {
     for (const std::string& path : viewer_candidates()) {
@@ -716,6 +756,42 @@ void run_viewer() {
   } else {
     g_status = "Opening viewer for " + id;
   }
+}
+
+void run_viewer() {
+  if (g_selected < 0 || g_selected >= static_cast<int>(g_instances.size())) return;
+  run_viewer_by_id(g_instances[g_selected].id);
+}
+
+void fetch_thumbnails(const std::vector<std::string> ids, const std::string host, int port) {
+  for (const std::string& id : ids) {
+    HttpResponse response;
+    const std::string path = "/api/instances/" + url_encode(id) + "/thumbnail?width=" +
+                             std::to_string(kThumbWidth) + "&height=" +
+                             std::to_string(kThumbHeight);
+    const bool ok = http_request("GET", path, "", response, 2, host, port) &&
+                    response.status >= 200 && response.status < 300 &&
+                    response.body.size() ==
+                        static_cast<size_t>(kThumbWidth) * kThumbHeight * 3;
+    std::lock_guard<std::mutex> lock(g_thumb_mutex);
+    if (ok) {
+      ThumbImage image;
+      image.width = kThumbWidth;
+      image.height = kThumbHeight;
+      image.rgb.assign(response.body.begin(), response.body.end());
+      g_thumbs[id] = std::move(image);
+    } else {
+      g_thumbs.erase(id);
+    }
+  }
+  g_thumb_updated = true;
+  g_thumb_fetch_active = false;
+}
+
+void start_farm(int count) {
+  const std::string body = "{\"count\":" + std::to_string(count) + "}";
+  action_request("POST", "/api/farm/start", body, "Start farm",
+                 "Farm start requested for " + std::to_string(count) + " instance(s)");
 }
 
 struct Color {
@@ -944,6 +1020,46 @@ void tool_icon(Display* display, Window window, GC gc, int index, int center_x, 
   XSetLineAttributes(display, gc, 1, LineSolid, CapButt, JoinMiter);
 }
 
+std::string farm_state_label(const std::string& state) {
+  if (state == "online") return "running";
+  if (state == "starting" || state == "booting") return "booting";
+  if (state == "error") return "failed";
+  if (state == "stopped" || state == "offline") return "stopped";
+  return state.empty() ? "stopped" : state;
+}
+
+// Draw a raw RGB thumbnail into an XImage with nearest-neighbor scaling.
+void draw_rgb_thumbnail(Display* display, Window window, GC gc, int x, int y, int w, int h,
+                        const std::vector<unsigned char>& rgb, int sw, int sh) {
+  if (sw <= 0 || sh <= 0 || rgb.size() < static_cast<size_t>(sw) * sh * 3 || w <= 0 || h <= 0)
+    return;
+  std::vector<unsigned char> pixels(static_cast<size_t>(w) * h * 4, 0);
+  XImage* image = XCreateImage(display, DefaultVisual(display, DefaultScreen(display)),
+                               static_cast<unsigned int>(DefaultDepth(display, DefaultScreen(display))),
+                               ZPixmap, 0, reinterpret_cast<char*>(pixels.data()), w, h, 32, 0);
+  if (!image) return;
+  const int bytes = image->bits_per_pixel / 8;
+  if (image->byte_order == LSBFirst && (bytes == 3 || bytes == 4)) {
+    for (int py = 0; py < h; ++py) {
+      const int sy = std::min(sh - 1, py * sh / h);
+      unsigned char* row = pixels.data() + static_cast<size_t>(py) * image->bytes_per_line;
+      for (int px = 0; px < w; ++px) {
+        const int sx = std::min(sw - 1, px * sw / w);
+        const unsigned char* src = rgb.data() + (static_cast<size_t>(sy) * sw + sx) * 3;
+        unsigned char* dst = row + px * bytes;
+        dst[0] = src[2];  // B
+        dst[1] = src[1];  // G
+        dst[2] = src[0];  // R
+        if (bytes == 4) dst[3] = 0;
+      }
+    }
+    XPutImage(display, window, gc, image, 0, 0, x, y,
+              static_cast<unsigned int>(w), static_cast<unsigned int>(h));
+  }
+  image->data = nullptr;  // the vector owns the pixels
+  XDestroyImage(image);
+}
+
 void draw_modern(Display* display, Window window, GC gc, int width, int height, Color background,
                  Color foreground, Color muted, Color accent, Color selected) {
   static const Color sidebar = color(display, DefaultScreen(display), "#10131a");
@@ -1018,12 +1134,21 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
   XDrawRectangle(display, window, gc, 21, nav_y - 13, 12, 12);
   XDrawLine(display, window, gc, 24, nav_y - 9, 30, nav_y - 9);
   XDrawLine(display, window, gc, 24, nav_y - 5, 30, nav_y - 5);
-  XSetForeground(display, gc, g_show_instances && g_tab == 0 ? accent.value : muted.value);
+  XSetForeground(display, gc, g_show_instances && g_tab == 0 && !g_farm_view ? accent.value : muted.value);
   text(display, window, gc, 46, nav_y - 2, "All instances", 22, 13, true);
+  XSetForeground(display, gc, (!g_farm_view && g_tab == 3 && !g_show_instances) ? accent.value : muted.value);
+  text(display, window, gc, 46, nav_y + 27, "Game list", 22, 13, true);
   XSetForeground(display, gc, muted.value);
   XDrawArc(display, window, gc, 20, nav_y + 10, 14, 14, 35 * 64, 285 * 64);
   XDrawLine(display, window, gc, 30, nav_y + 21, 36, nav_y + 27);
-  text(display, window, gc, 46, nav_y + 27, "Game list", 22, 13, true);
+  // Farm view entry: a small 2x2 grid icon next to the label.
+  XSetForeground(display, gc, g_farm_view ? accent.value : muted.value);
+  for (int row = 0; row < 2; ++row) {
+    for (int column = 0; column < 2; ++column) {
+      XDrawRectangle(display, window, gc, 20 + column * 8, nav_y + 40 + row * 8, 5, 5);
+    }
+  }
+  text(display, window, gc, 46, nav_y + 56, "Farm", 22, 13, true);
 
   const int search_y = height - bottom - 76;
   rounded_rect(display, window, gc, input, 12, search_y, left - 24, 36, 10);
@@ -1040,25 +1165,46 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
   int running_count = 0;
   for (const Instance& item : g_instances) if (item.state == "online") ++running_count;
   XSetForeground(display, gc, bright.value);
-  text(display, window, gc, main_x, 58, "Instances", 18, 28, true);
+  text(display, window, gc, main_x, 58, g_farm_view ? "Farm" : "Instances", 18, 28, true);
   XSetForeground(display, gc, muted.value);
   text(display, window, gc, main_x, 84,
-       std::to_string(g_instances.size()) + " instances  |  " + std::to_string(running_count) +
-           " running  |  Android version varies by instance",
+       g_farm_view
+           ? std::to_string(g_instances.size()) + " instances  |  " +
+                 std::to_string(running_count) +
+                 " running  |  1 vCPU and 1.5 GB RAM each by default"
+           : std::to_string(g_instances.size()) + " instances  |  " +
+                 std::to_string(running_count) +
+                 " running  |  Android version varies by instance",
        100, 13, false);
   const int action_y = 103;
   const int new_w = 126, action_w = 94, refresh_w = 92, gap = 10;
-  const std::string new_label = !g_name_focused ? "New instance" :
-                                (g_name.empty() ? "Type a name..." : g_name.substr(0, 12) + "...");
-  button(display, window, gc, g_name_focused ? foreground : on_accent,
-         g_name_focused ? input : accent, g_name_focused ? hover : accent_hover, accent_hover,
-         main_x, action_y, new_w, new_label);
-  button(display, window, gc, foreground, raised, hover, accent_hover,
-         main_x + new_w + gap, action_y, action_w, "Start all");
-  button(display, window, gc, foreground, raised, hover, accent_hover,
-         main_x + new_w + gap * 2 + action_w, action_y, action_w, "Stop all");
-  button(display, window, gc, foreground, raised, hover, accent_hover,
-         main_x + new_w + gap * 3 + action_w * 2, action_y, refresh_w, "Refresh");
+  if (g_farm_view) {
+    for (int i = 0; i < 4; ++i) {
+      const bool active = g_farm_count == i + 1;
+      button(display, window, gc, active ? on_accent : foreground, active ? accent : raised,
+             active ? accent_hover : hover, accent_hover, main_x + i * 40, action_y, 34,
+             std::to_string(i + 1));
+    }
+    const int farm_x = main_x + 4 * 40 + 10;
+    button(display, window, gc, on_accent, accent, accent_hover, accent_hover, farm_x, action_y,
+           110, "Start farm");
+    button(display, window, gc, foreground, raised, hover, accent_hover, farm_x + 118,
+           action_y, 94, "Stop all");
+    button(display, window, gc, foreground, raised, hover, accent_hover, farm_x + 220,
+           action_y, refresh_w, "Refresh");
+  } else {
+    const std::string new_label = !g_name_focused ? "New instance" :
+                                  (g_name.empty() ? "Type a name..." : g_name.substr(0, 12) + "...");
+    button(display, window, gc, g_name_focused ? foreground : on_accent,
+           g_name_focused ? input : accent, g_name_focused ? hover : accent_hover, accent_hover,
+           main_x, action_y, new_w, new_label);
+    button(display, window, gc, foreground, raised, hover, accent_hover,
+           main_x + new_w + gap, action_y, action_w, "Start all");
+    button(display, window, gc, foreground, raised, hover, accent_hover,
+           main_x + new_w + gap * 2 + action_w, action_y, action_w, "Stop all");
+    button(display, window, gc, foreground, raised, hover, accent_hover,
+           main_x + new_w + gap * 3 + action_w * 2, action_y, refresh_w, "Refresh");
+  }
 
   const char* tabs[] = {"Screen", "Game controls", "Macros", "Apps", "Settings"};
   const int tab_y = 158;
@@ -1067,15 +1213,98 @@ void draw_modern(Display* display, Window window, GC gc, int width, int height, 
   XDrawLine(display, window, gc, main_x, 184, right_x - 16, 184);
   for (int i = 0; i < 5; ++i) {
     const int x = main_x + i * tab_width;
-    XSetForeground(display, gc, i == g_tab ? bright.value : muted.value);
-    text(display, window, gc, x + 7, tab_y, tabs[i], 20, 13, i == g_tab);
-    if (i == g_tab) {
+    const bool active = i == g_tab && !g_farm_view;
+    XSetForeground(display, gc, active ? bright.value : muted.value);
+    text(display, window, gc, x + 7, tab_y, tabs[i], 20, 13, active);
+    if (active) {
       XSetForeground(display, gc, accent.value);
       rounded_rect(display, window, gc, accent, x + 4, 179, 54, 3, 2);
     }
   }
 
-  if (g_show_instances && g_tab == 0) {
+  if (g_farm_view) {
+    const int columns = main_w >= 620 ? 2 : 1;
+    const int tile_gap = 14, tile_h = 210;
+    const int tile_w = (main_w - tile_gap * (columns - 1)) / columns;
+    const int available_h = std::max(0, height - bottom - content_y - 16);
+    const int rows = (available_h + tile_gap) / (tile_h + tile_gap);
+    for (int row = 0; row < rows; ++row) {
+      for (int column = 0; column < columns; ++column) {
+        const int offset = row * columns + column;
+        const int index = g_instance_scroll + offset;
+        if (index >= static_cast<int>(g_instances.size())) continue;
+        const Instance& item = g_instances[static_cast<size_t>(index)];
+        const int x = main_x + column * (tile_w + tile_gap);
+        const int y = content_y + row * (tile_h + tile_gap);
+        const Color fill = hovered(x, y, tile_w, tile_h) ? hover : surface;
+        rounded_rect(display, window, gc, fill, x, y, tile_w, tile_h, 12);
+        rounded_border(display, window, gc, line, x, y, tile_w, tile_h, 12);
+        rounded_rect(display, window, gc, input, x + 12, y + 12, kThumbWidth, kThumbHeight, 8);
+        rounded_border(display, window, gc, line, x + 12, y + 12, kThumbWidth, kThumbHeight, 8);
+        std::vector<unsigned char> thumb;
+        int thumb_w = 0, thumb_h = 0;
+        {
+          std::lock_guard<std::mutex> lock(g_thumb_mutex);
+          auto found = g_thumbs.find(item.id);
+          if (found != g_thumbs.end()) {
+            thumb = found->second.rgb;
+            thumb_w = found->second.width;
+            thumb_h = found->second.height;
+          }
+        }
+        if (!thumb.empty()) {
+          draw_rgb_thumbnail(display, window, gc, x + 12, y + 12, kThumbWidth, kThumbHeight,
+                             thumb, thumb_w, thumb_h);
+        } else {
+          XSetForeground(display, gc, faint.value);
+          text(display, window, gc, x + 22, y + 74,
+               item.state == "online" ? "Waiting for frame" : "No live preview", 24, 12, false);
+        }
+        const int info_x = x + kThumbWidth + 22;
+        const std::string state_label = farm_state_label(item.state);
+        XSetForeground(display, gc, bright.value);
+        text(display, window, gc, info_x, y + 32, item.name, 18, 15, true);
+        XSetForeground(display, gc, state_label == "running" ? accent.value :
+                                   state_label == "failed" ? error_color.value : muted.value);
+        XFillArc(display, window, gc, info_x, y + 43, 8, 8, 0, 360 * 64);
+        text(display, window, gc, info_x + 14, y + 51, state_label, 14, 12, true);
+        const int progress = std::max(0, std::min(100, item.boot_progress));
+        rounded_rect(display, window, gc, raised, info_x, y + 62, 112, 6, 3);
+        if (progress > 0) {
+          rounded_rect(display, window, gc, accent, info_x, y + 62,
+                       std::max(6, 112 * progress / 100), 6, 3);
+        }
+        XSetForeground(display, gc, muted.value);
+        text(display, window, gc, info_x, y + 88,
+             "PID " + std::to_string(item.pid) + "  ADB " + std::to_string(item.adb_port), 22, 11,
+             false);
+        const std::string mem = item.rss_kb >= 0
+                                    ? std::to_string(item.rss_kb / 1024) + " MB RAM"
+                                    : "no process";
+        char cpu[32];
+        std::snprintf(cpu, sizeof cpu, "%.0f%% CPU", item.cpu_pct);
+        text(display, window, gc, info_x, y + 106, mem + "  " + cpu, 22, 11, false);
+        text(display, window, gc, info_x, y + 124,
+             item.last_frame_age_ms >= 0
+                 ? "Frame " + std::to_string(item.last_frame_age_ms) + " ms ago"
+                 : "No frame yet",
+             22, 11, false);
+        button(display, window, gc, foreground, raised, hover, accent_hover, x + 12, y + 156,
+               110, "Open window");
+        button(display, window, gc, state_label == "running" ? foreground : on_accent,
+               state_label == "running" ? raised : accent,
+               state_label == "running" ? hover : accent_hover, accent_hover, x + 130, y + 156,
+               66, "Start");
+        button(display, window, gc, foreground, raised, hover, accent_hover, x + 204, y + 156,
+               62, "Stop");
+      }
+    }
+    if (g_instances.empty()) {
+      XSetForeground(display, gc, muted.value);
+      text(display, window, gc, main_x + 8, content_y + 30,
+           "No instances yet. Use Start farm to boot several at once.", 70, 14, false);
+    }
+  } else if (g_show_instances && g_tab == 0) {
     const int columns = main_w >= 620 ? 2 : 1;
     const int card_gap = 16, card_h = 186;
     const int card_w = (main_w - card_gap * (columns - 1)) / columns;
@@ -1356,8 +1585,15 @@ int main(int argc, char** argv) {
     std::string argument = argv[i];
     if (argument == "--host" && i + 1 < argc) g_host = argv[++i];
     else if (argument == "--port" && i + 1 < argc) g_port = std::atoi(argv[++i]);
-    else if (argument == "--help") {
-      std::printf("usage: stacklinux-launcher [--host 127.0.0.1] [--port 19400]\n");
+    else if (argument == "--view" && i + 1 < argc) {
+      const std::string view = argv[++i];
+      if (view == "farm") g_farm_view = true;
+      else if (view != "instances" && view != "all") {
+        std::fprintf(stderr, "stacklinux-launcher: unknown view\n");
+        return 2;
+      }
+    } else if (argument == "--help") {
+      std::printf("usage: stacklinux-launcher [--host 127.0.0.1] [--port 19400] [--view <instances|farm>]\n");
       return 0;
     }
   }
@@ -1397,6 +1633,7 @@ int main(int argc, char** argv) {
   bool running = true;
   bool dirty = true;
   unsigned int last_refresh = 0;
+  unsigned int last_thumb = 0;
   while (running) {
     while (XPending(display)) {
       XEvent event;
@@ -1461,12 +1698,12 @@ int main(int argc, char** argv) {
         }
         if (event.xbutton.button == Button4 || event.xbutton.button == Button5) {
           const int delta = event.xbutton.button == Button4 ? -1 : 1;
-          if (x < left || (g_show_instances && g_tab == 0)) {
+          if (x < left || g_farm_view || (g_show_instances && g_tab == 0)) {
             int page_size = std::max(0, (height - bottom - 250) / 74);
             int step = 1;
-            if (g_show_instances && g_tab == 0 && x >= left) {
+            if ((g_farm_view || (g_show_instances && g_tab == 0)) && x >= left) {
               const int columns = main_w >= 620 ? 2 : 1;
-              const int rows = std::max(0, (height - bottom - content_y) / 202);
+              const int rows = std::max(1, (height - bottom - content_y) / (g_farm_view ? 224 : 202));
               page_size = rows * columns;
               step = columns;
             }
@@ -1477,15 +1714,33 @@ int main(int argc, char** argv) {
                                                  std::max(0, (height - bottom - content_y - 40) / 54));
             g_app_scroll = std::max(0, std::min(max_scroll, g_app_scroll + delta));
           }
-        } else if (y >= 103 && y <= 137 && x >= main_x && x < main_x + 126) {
-          g_name.clear();
-          g_name_focused = true;
-        } else if (y >= 103 && y <= 137 && x >= main_x + 136 && x < main_x + 230) {
-          action_all_instances(true);
-        } else if (y >= 103 && y <= 137 && x >= main_x + 240 && x < main_x + 334) {
-          action_all_instances(false);
-        } else if (y >= 103 && y <= 137 && x >= main_x + 344 && x < main_x + 436) {
-          refresh_instances(true);
+        } else if (y >= 103 && y <= 137 && x >= main_x) {
+          if (g_farm_view) {
+            const int farm_x = main_x + 4 * 40 + 10;
+            if (x < main_x + 4 * 40 && x >= main_x) {
+              const int slot = (x - main_x) / 40;
+              if (slot >= 0 && slot < 4) {
+                g_farm_count = slot + 1;
+                g_status = "Farm size: " + std::to_string(g_farm_count);
+              }
+            } else if (x >= farm_x && x < farm_x + 110) {
+              start_farm(g_farm_count);
+            } else if (x >= farm_x + 118 && x < farm_x + 212) {
+              action_request("POST", "/api/farm/stop", "{}", "Stop all",
+                             "Stopped all instances");
+            } else if (x >= farm_x + 220 && x < farm_x + 312) {
+              refresh_instances(true);
+            }
+          } else if (x < main_x + 126) {
+            g_name.clear();
+            g_name_focused = true;
+          } else if (x >= main_x + 136 && x < main_x + 230) {
+            action_all_instances(true);
+          } else if (x >= main_x + 240 && x < main_x + 334) {
+            action_all_instances(false);
+          } else if (x >= main_x + 344 && x < main_x + 436) {
+            refresh_instances(true);
+          }
         } else if (y >= height - bottom - 34 && y <= height - bottom &&
                    x >= 12 && x <= 118 && g_selected >= 0) {
           std::string id = url_encode(g_instances[static_cast<size_t>(g_selected)].id);
@@ -1522,11 +1777,17 @@ int main(int argc, char** argv) {
         } else if (x < left && y >= nav_y - 16 && y < nav_y + 5) {
           g_tab = 0;
           g_show_instances = true;
+          g_farm_view = false;
           g_instance_scroll = 0;
         } else if (x < left && y >= nav_y + 6 && y < nav_y + 34) {
           g_tab = 3;
           g_show_instances = false;
+          g_farm_view = false;
           g_app_scroll = 0;
+        } else if (x < left && y >= nav_y + 35 && y < nav_y + 64) {
+          g_farm_view = true;
+          g_instance_scroll = 0;
+          g_status = "Farm view";
         } else if (x >= right_x + 32 && x < right_x + 124 &&
                    y >= 526 + 92 && y < 526 + 126) {
           g_tab = 2;
@@ -1535,6 +1796,7 @@ int main(int argc, char** argv) {
           const int tab_width = std::max(84, main_w / 5);
           g_tab = std::max(0, std::min(4, (x - main_x) / tab_width));
           g_show_instances = false;
+          g_farm_view = false;
         } else if (g_tab == 4 && y >= content_y + 116 && y <= content_y + 150 &&
                    x >= main_x + 18 && x <= main_x + 298) {
           g_window_size_preset = (g_window_size_preset + 1) % 3;
@@ -1576,7 +1838,32 @@ int main(int argc, char** argv) {
                              "{\"package\":\"" + json_escape(package) + "\"}", "Launch " + package);
             }
           }
-        } else if (g_show_instances && g_tab == 0 && y >= content_y &&
+        } else if (g_farm_view && y >= content_y && x >= main_x && x < right_x - 16 &&
+                   !g_instances.empty()) {
+          const int columns = main_w >= 620 ? 2 : 1;
+          const int tile_gap = 14, tile_h = 210;
+          const int tile_w = (main_w - tile_gap * (columns - 1)) / columns;
+          const int column = std::min(columns - 1, (x - main_x) / (tile_w + tile_gap));
+          const int row = (y - content_y) / (tile_h + tile_gap);
+          const int index = g_instance_scroll + row * columns + column;
+          const int tile_x = main_x + column * (tile_w + tile_gap);
+          const int tile_y = content_y + row * (tile_h + tile_gap);
+          if (index >= 0 && index < static_cast<int>(g_instances.size()) &&
+              x < tile_x + tile_w && y < tile_y + tile_h) {
+            const std::string id = url_encode(g_instances[static_cast<size_t>(index)].id);
+            if (y >= tile_y + 156 && y < tile_y + 190) {
+              if (x >= tile_x + 12 && x < tile_x + 122) {
+                run_viewer_by_id(g_instances[static_cast<size_t>(index)].id);
+              } else if (x >= tile_x + 130 && x < tile_x + 196) {
+                action_request("POST", "/api/instances/" + id + "/start", "{}", "Start");
+              } else if (x >= tile_x + 204 && x < tile_x + 266) {
+                action_request("POST", "/api/instances/" + id + "/stop", "{}", "Stop");
+              }
+            } else {
+              select_instance(index);
+            }
+          }
+        } else if (!g_farm_view && g_show_instances && g_tab == 0 && y >= content_y &&
                    x >= main_x && x < right_x - 16) {
           const int columns = main_w >= 620 ? 2 : 1;
           const int card_gap = 16, card_h = 186;
@@ -1657,6 +1944,21 @@ int main(int argc, char** argv) {
     }
     if (take_apps_result()) dirty = true;
     unsigned int now = static_cast<unsigned int>(time(nullptr));
+    if (g_farm_view && now - last_thumb >= 1 && !g_thumb_fetch_active.load()) {
+      last_thumb = now;
+      std::vector<std::string> ids;
+      for (const Instance& item : g_instances) {
+        if (item.state == "online" || item.state == "booting" || item.state == "starting")
+          ids.push_back(item.id);
+      }
+      if (!ids.empty()) {
+        g_thumb_fetch_active = true;
+        const std::string host = g_host;
+        const int port = g_port;
+        std::thread([ids, host, port]() { fetch_thumbnails(ids, host, port); }).detach();
+      }
+    }
+    if (g_thumb_updated.exchange(false)) dirty = true;
     if (now - last_refresh >= 2) {
       refresh_instances();
       last_refresh = now;

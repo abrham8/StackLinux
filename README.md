@@ -305,6 +305,38 @@ DISPLAY=:0 build/stacklinux-viewer --instance beta
 
 Stop an instance: `curl -s -X POST http://127.0.0.1:19400/api/instances/beta/stop`
 
+## Farm mode
+
+Farm mode runs several Android instances at the same time and shows them in one
+grid. Open the launcher and click **Farm** in the sidebar (or run
+`build/stacklinux-launcher --view farm`). Pick a count from 1 to 4, then click
+**Start farm** to create and boot that many instances. **Stop all** stops them.
+Each tile has a live thumbnail (about one frame per second), the state
+(`booting`, `running`, `stopped` or `failed`), boot progress, PID, adb port,
+memory, CPU and the age of the last frame. The buttons are **Open window**,
+**Start** and **Stop**. **Open window** still opens the instance in its own
+resizable desktop window, so games keep the per-game window.
+
+Every farm instance gets its own name, data disk, adb port, scrcpy port and MAC
+address. The defaults are 1 vCPU and 1536 MB RAM per instance, so 3 or 4
+instances fit on a 16 GB laptop. Set `SL_FARM_MAX` to change the farm limit
+(default 4). The daemon refuses a start with a clear message when `/dev/kvm` is
+not usable, when the farm limit (KVM slots) would be exceeded, or when the host
+does not have enough free memory for the requested instances plus a 512 MB
+host reserve.
+
+The daemon API is `POST /api/farm/start` with `{"count":N}` (optional `cpus`
+and `mem_mb`), `POST /api/farm/stop`, and `GET /api/farm`. The farm tile
+previews come from `GET /api/instances/:id/thumbnail`, which scales the current
+frame from the display stream to a small raw RGB image.
+
+```sh
+curl -s http://127.0.0.1:19400/api/farm
+curl -s -X POST http://127.0.0.1:19400/api/farm/start \
+  -H 'Content-Type: application/json' -d '{"count":3}'
+curl -s -X POST http://127.0.0.1:19400/api/farm/stop
+```
+
 ## Own window
 
 Own-window mode works with both QEMU and Waydroid. Enable it in the launcher,
@@ -339,6 +371,9 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 |---|---|
 | `GET /api/status` | Daemon version, host capabilities (KVM, GPU node, X11), instances, and active `display_path`, `decode_mode`, `display_error` and `display_restarts` |
 | `GET /api/instances` | List instances |
+| `GET /api/farm` | Farm limits, host KVM and memory state, and every instance with farm fields (`mac`, `boot_progress`, `pid`, `adb_port`, `rss_kb`, `cpu_pct`, `last_frame_ms`) |
+| `POST /api/farm/start` | Create and start N instances at once, body `{"count":N}` (default 1 vCPU, 1536 MB RAM each) |
+| `POST /api/farm/stop` | Stop every instance |
 | `POST /api/instances` | Create an instance (`id`, `cpus`, `mem_mb`, `renderer`, ...) |
 | `GET /api/instances/:id` | One instance and its runtime state |
 | `DELETE /api/instances/:id` | Delete an instance |
@@ -346,6 +381,7 @@ The daemon (`stacklinuxd`, C++ in `daemon/`) listens on
 | `POST /api/instances/:id/config` | Change settings (cpu, memory, size, renderer, keymap) |
 | `POST /api/instances/:id/clone` | Copy an instance and its data disk |
 | `GET /api/instances/:id/frame?format=png` | Current screen frame (RGBA by default, PNG with `format=png`) |
+| `GET /api/instances/:id/thumbnail` | Small raw RGB preview (160x120 by default) for the farm view |
 | `POST /api/instances/:id/screenshot` | Save a PNG screenshot on the host |
 | `GET /api/instances/:id/apps` / `packages` | Installed apps/packages in the guest |
 | `POST /api/instances/:id/launch` | Launch an app, body `{"package":"..."}` |
@@ -625,13 +661,13 @@ docker run -d --name redroid --privileged \
 - Waydroid app start/stop and app launch are implemented but have not been
   exercised on a real Linux desktop with a Waydroid installation. QEMU remains
   the tested path in the current development environment.
-- ARM-only Android apps need the optional translation installation below **and
-  an Android 11 or newer guest**. The installer completes and verifies on the
-  Android 9 image, but the Android 11 libndk bundle uses 13 liblog/libbase
-  symbols that Android 9 does not export, so the native bridge never maps into
-  zygote and ARM apps (for example Roblox) crash on launch with
-  `UnsatisfiedLinkError`. The Android 11 image is the open item; x86 and x86_64
-  apps run today.
+- ARM-only Android apps run on the Android 9 image through Intel Houdini
+  (`scripts/install-houdini.sh`, see "ARM apps on Android 9" below). The arm64
+  Roblox test drew its first frame in 1.98 s in the cloud test (boot check run
+  129). The libndk route is the other option and still needs an Android 11 or
+  newer guest: the Android 11 libndk bundle uses 13 liblog/libbase symbols that
+  Android 9 does not export, so ARM apps crash on launch with
+  `UnsatisfiedLinkError` there. x86 and x86_64 apps run today.
 - The launcher hub (`build/stacklinux-launcher`) needs a display. Per-app
   windows work on QEMU and Waydroid; each QEMU app window keeps its own size
   and position per package.
