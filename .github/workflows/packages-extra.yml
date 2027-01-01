@@ -1,31 +1,40 @@
 name: Extra packages
 
-# Builds the Flatpak bundle and the Snap package from the released beta .deb.
-# Manual dispatch only. Both jobs fail when the package does not build.
+# Builds the Flatpak bundle and the Snap package on a normal GitHub runner.
+# Run it by hand from the branch that has the recipe:
+#   gh workflow run packages-extra.yml --ref flatpak-manifest
+#   gh workflow run packages-extra.yml --ref snap-draft
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   flatpak:
+    name: flatpak
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
       - name: Install flatpak, flatpak-builder and the 24.08 SDK
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends flatpak flatpak-builder >/dev/null
           flatpak --version
           flatpak-builder --version
           flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install -y --user flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+          if ! flatpak install -y --user --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08 >/tmp/flatpak-install.log 2>&1; then
+            tail -40 /tmp/flatpak-install.log
+            exit 1
+          fi
 
       - name: Build the Flatpak
         run: |
           set -euo pipefail
+          test -f packaging/flatpak/io.github.abrham8.StackLinux.yml
           flatpak-builder --disable-rofiles-fuse --repo=/tmp/repo --force-clean /tmp/build \
             packaging/flatpak/io.github.abrham8.StackLinux.yml
 
@@ -44,8 +53,8 @@ jobs:
           if-no-files-found: error
 
   snap:
+    name: snap
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
@@ -58,7 +67,12 @@ jobs:
       - name: Pack the snap
         run: |
           set -euo pipefail
-          snapcraft pack --destructive-mode
+          test -f snap/snapcraft.yaml
+          if ! snapcraft pack --destructive-mode >/tmp/snapcraft.log 2>&1; then
+            grep -v -- '- classic: ' /tmp/snapcraft.log | tail -60
+            exit 1
+          fi
+          tail -20 /tmp/snapcraft.log
           ls -l snap/*.snap
 
       - name: Upload the snap package
