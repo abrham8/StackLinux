@@ -5,6 +5,11 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: Flatpak and Snap recipes (`packaging/flatpak/`, `snap/`) that package
+  the released beta `.deb`, a `packages-extra.yml` workflow that builds both
+  on a runner, and `scripts/test-flatpak.sh` / `scripts/test-snap.sh` host
+  checks in the smoke test. Neither package is published yet.
+
 - Docs: README "Known limits" now says that ARM-only apps run on the Android 9
   image through Intel Houdini, with the cloud result, and that the libndk route
   still needs an Android 11 or newer guest.
