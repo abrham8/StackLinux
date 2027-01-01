@@ -5,8 +5,8 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
-- Added: `Boot check` has a new `farm_check=1` input. It runs
-  `scripts/ci/farm-check.sh` after the guest is online: the daemon starts one
+- Added: `Boot check` now runs a farm mode check (`scripts/ci/farm-check.sh`)
+  after the guest is online and before the instance stops. The daemon starts one
   extra instance through `POST /api/farm/start`, the check waits for it,
   reads its launcher thumbnail (`GET /api/instances/:id/thumbnail`, raw RGB),
   refuses a bad count, then calls `POST /api/farm/stop` and checks that nothing
