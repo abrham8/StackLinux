@@ -42,8 +42,8 @@ jobs:
         run: |
           set -euo pipefail
           flatpak build-bundle /tmp/repo stacklinux.flatpak io.github.abrham8.StackLinux
-          ls -l stacklinux.flatpak
-          du -h stacklinux.flatpak
+          stat -c '%n %s bytes' stacklinux.flatpak
+          sha256sum stacklinux.flatpak
 
       - name: Upload the Flatpak bundle
         uses: actions/upload-artifact@v5
