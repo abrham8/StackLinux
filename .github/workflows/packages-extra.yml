@@ -73,11 +73,11 @@ jobs:
             exit 1
           fi
           tail -20 /tmp/snapcraft.log
-          ls -l snap/*.snap
+          stat -c '%n %s bytes' stacklinux_*.snap
 
       - name: Upload the snap package
         uses: actions/upload-artifact@v5
         with:
           name: stacklinux-snap
-          path: snap/*.snap
+          path: stacklinux_*.snap
           if-no-files-found: error
