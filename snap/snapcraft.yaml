@@ -60,9 +60,10 @@ parts:
       craftctl default
       # The .deb wrapper reads /opt/stacklinux. In the snap the app tree is at
       # $SNAP/stacklinux, and the wrapper copies it to STACKLINUX_PKG_DIR.
+      # organize runs after build, so the wrapper is still at usr/bin here.
       sed -i 's#^APP="/opt/stacklinux"$#APP="$SNAP/stacklinux"#' \
-        "$CRAFT_PART_INSTALL/bin/stacklinux"
-      grep -Fq 'APP="$SNAP/stacklinux"' "$CRAFT_PART_INSTALL/bin/stacklinux"
+        "$CRAFT_PART_INSTALL/usr/bin/stacklinux"
+      grep -Fq 'APP="$SNAP/stacklinux"' "$CRAFT_PART_INSTALL/usr/bin/stacklinux"
       # The launcher binary stays in the app tree.
-      test -x "$CRAFT_PART_INSTALL/stacklinux/build/stacklinux-launcher" ||
-        test -x "$CRAFT_PART_INSTALL/stacklinux/bin/stacklinux-launcher"
+      test -x "$CRAFT_PART_INSTALL/opt/stacklinux/build/stacklinux-launcher" ||
+        test -x "$CRAFT_PART_INSTALL/opt/stacklinux/bin/stacklinux-launcher"
