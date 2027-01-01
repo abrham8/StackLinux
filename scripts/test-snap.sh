@@ -40,13 +40,20 @@ check_has "snap app entry" '^  stacklinux:$'
 check_has "snap app command" '^    command: bin/stacklinux$'
 check_has "snap part stacklinux" '^  stacklinux:$'
 check_has "snap dump plugin" '^    plugin: dump$'
-check_has "snap source is the v0.1.20-beta .deb" '^    source: https://github\.com/abrham8/StackLinux/releases/download/v0\.1\.20-beta/StackLinux-v0\.1\.20-beta-amd64\.deb$'
+check_has "snap source is a released beta .deb" '^    source: https://github\.com/abrham8/StackLinux/releases/download/v[0-9.]+-beta/StackLinux-v[0-9.]+-beta-amd64\.deb$'
 check_has "snap source-type deb" '^    source-type: deb$'
 check_has "snap source-checksum sha256" '^    source-checksum: sha256/[0-9a-f]{64}$'
-if grep -Fq 'sha256/f1d389cdf97e91d2989717c80c14bea5c144b631e256bc43749f4fa8850af946' "$YAML"; then
-  pass "snap sha256 matches the beta .deb"
+DEB_URL="$(sed -n 's/^    source: \(.*\.deb\)$/\1/p' "$YAML" | head -1)"
+if [ -n "$DEB_URL" ] && grep -Fq "$(basename "$DEB_URL")" "$ROOT/README.md"; then
+  pass "snap .deb is the one README lists"
 else
-  fail "snap sha256 does not match the beta .deb in README.md"
+  fail "snap .deb is not the one README lists"
+fi
+SHA="$(sed -n 's|^    source-checksum: sha256/\([0-9a-f]\{64\}\)$|\1|p' "$YAML" | head -1)"
+if [ -n "$SHA" ] && grep -Fq "$SHA" "$ROOT/README.md"; then
+  pass "snap sha256 matches the .deb in README.md"
+else
+  fail "snap sha256 does not match the .deb in README.md"
 fi
 if grep -Fq 'APP="$SNAP/stacklinux"' "$YAML"; then
   pass "snap wrapper uses \$SNAP for the launcher path"

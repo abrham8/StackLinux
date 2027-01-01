@@ -53,19 +53,25 @@ else
   fail "manifest does not name the stacklinux module"
 fi
 
-# The released .deb must be the offline source, with its sha256.
-if grep -Eq '^        url: https://github\.com/abrham8/StackLinux/releases/download/v0\.1\.20-beta/StackLinux-v0\.1\.20-beta-amd64\.deb$' "$MANIFEST"; then
-  pass "manifest source is the v0.1.20-beta .deb"
+# The released .deb must be the offline source, with the sha256 README lists.
+DEB_URL="$(sed -n 's/^        url: \(.*\.deb\)$/\1/p' "$MANIFEST" | head -1)"
+if printf '%s' "$DEB_URL" | grep -Eq '^https://github\.com/abrham8/StackLinux/releases/download/v[0-9.]+-beta/StackLinux-v[0-9.]+-beta-amd64\.deb$'; then
+  pass "manifest source is a released beta .deb"
 else
-  fail "manifest source is not the v0.1.20-beta .deb"
+  fail "manifest source is not a released beta .deb"
+fi
+if [ -n "$DEB_URL" ] && grep -Fq "$(basename "$DEB_URL")" "$ROOT/README.md"; then
+  pass "manifest .deb is the one README lists"
+else
+  fail "manifest .deb is not the one README lists"
 fi
 SHA="$(sed -n 's/^        sha256: \([0-9a-f]\{64\}\)$/\1/p' "$MANIFEST" | head -1)"
 if [ -n "$SHA" ]; then
   pass "manifest has a sha256"
-  if grep -q "f1d389cdf97e91d2989717c80c14bea5c144b631e256bc43749f4fa8850af946" "$MANIFEST"; then
-    pass "manifest sha256 matches the beta .deb"
+  if grep -Fq "$SHA" "$ROOT/README.md"; then
+    pass "manifest sha256 matches the .deb in README.md"
   else
-    fail "manifest sha256 does not match the beta .deb in README.md"
+    fail "manifest sha256 does not match the .deb in README.md"
   fi
 else
   fail "manifest has no sha256"

@@ -16,6 +16,10 @@ Every release here is a beta. Download the newest beta tarball from the
   `.flatpak` is 88.9 MB and the `.snap` is 105.4 MB. Neither package is
   published yet.
 
+- Changed: both recipes now take the v0.1.21-beta `.deb` as their source, so
+  the Flatpak and the Snap carry farm mode too. The new checksum is in each
+  recipe and in README.
+
 - Docs: README "Known limits" now says that ARM-only apps run on the Android 9
   image through Intel Houdini, with the cloud result, and that the libndk route
   still needs an Android 11 or newer guest.
