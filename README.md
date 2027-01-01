@@ -92,6 +92,19 @@ default, or `--tree DIR` to use a staged tree you already have. To attach a
 finished run to a release, run the `Attach Linux packages` workflow with the
 run id and the tag.
 
+### Flatpak and Snap
+
+Neither package is published yet. To build them locally:
+
+```sh
+flatpak-builder --disable-rofiles-fuse --repo=/tmp/repo --force-clean \
+  /tmp/build packaging/flatpak/io.github.abrham8.StackLinux.yml
+flatpak build-bundle /tmp/repo stacklinux.flatpak io.github.abrham8.StackLinux
+snapcraft pack --destructive-mode
+```
+
+See `packaging/flatpak/README.md` and `snap/README.md`.
+
 Check that this download section matches the real release and the file:
 
 ```sh
