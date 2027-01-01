@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <dirent.h>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include <sys/sysinfo.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <thread>
 
 #include "adb.hpp"
 #include "decoder_budget.hpp"
@@ -3645,10 +3647,24 @@ int main(int argc, char** argv) {
     int tw = 160, th = 120;
     if (q.count("width")) tw = std::max(32, std::min(320, atoi(q["width"].c_str())));
     if (q.count("height")) th = std::max(24, std::min(240, atoi(q["height"].c_str())));
-    std::lock_guard<std::mutex> lk(I->frame_mu);
-    const int sw = I->fw, sh = I->fh;
-    if (I->rgba.empty() || sw <= 0 || sh <= 0)
+    // An instance turns online just before its first frame arrives, so a farm
+    // view that polls at that moment used to get a 404 and a blank tile. Wait
+    // up to a second for the first frame instead of failing straight away.
+    // The lock is dropped between looks so the frame thread can take it.
+    int sw = 0, sh = 0;
+    for (int ms = 0; ms <= 1000; ms += 25) {
+      {
+        std::lock_guard<std::mutex> lk(I->frame_mu);
+        sw = I->fw; sh = I->fh;
+        if (!I->rgba.empty() && sw > 0 && sh > 0) break;
+        sw = 0; sh = 0;
+      }
+      if (ms == 1000) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (sw <= 0 || sh <= 0)
       return HttpResp::json("{\"error\":\"no frame yet\",\"state\":\"" + I->state + "\"}", 404);
+    std::lock_guard<std::mutex> lk(I->frame_mu);
     // Fit the frame into the thumbnail box, keep the aspect ratio, black bars.
     const double scale = std::min((double)tw / sw, (double)th / sh);
     const int dw = std::max(1, (int)(sw * scale + 0.5));

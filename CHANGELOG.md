@@ -5,6 +5,12 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: a thumbnail request from a farm tile could get a 404 right after an
+  instance came online, because the state flips to online just before the first
+  frame arrives. The thumbnail route now waits up to one second for the first
+  frame and answers as soon as it has it, so the farm view no longer shows a
+  blank tile for a moment. Boot check 213 showed the 404 and then 57600 bytes on
+  a retry, which is what this removes.
 - Fixed: two farm instances started at the same time could pick the same VNC
   display and the same port (127.0.0.1:5901). The second QEMU then could not
   bind and that instance failed. Boot check 212 on 6417f2c showed farm-1 and
