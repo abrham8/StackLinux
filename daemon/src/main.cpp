@@ -846,6 +846,27 @@ struct Recorder {
 
 static std::string qemu_bin() { return g_sys + "/usr/bin/qemu-system-x86_64"; }
 
+// The host CPU vendor, so a boot log says which machine ran the guest. It is
+// written to the log at boot because an AMD runner and an Intel runner give
+// the guest different CPUs.
+static std::string host_vendor() {
+  std::ifstream f("/proc/cpuinfo");
+  std::string line;
+  while (std::getline(f, line)) {
+    if (line.rfind("vendor_id", 0) == 0) {
+      const size_t p = line.find(':');
+      if (p != std::string::npos) {
+        std::string v = line.substr(p + 1);
+        const size_t a = v.find_first_not_of(" \t");
+        const size_t b = v.find_last_not_of(" \t\r\n");
+        if (a != std::string::npos && b != std::string::npos) return v.substr(a, b - a + 1);
+      }
+      return "?";
+    }
+  }
+  return "unknown";
+}
+
 static const std::string& qemu_device_help(int timeout_ms = 10000) {
   static std::once_flag once;
   static std::string output;
@@ -1141,24 +1162,11 @@ static void boot_flow(Instance* I) {
   // STACKLINUX_QEMU_CPU when a machine needs another model.
   const char *cpu_env = getenv("STACKLINUX_QEMU_CPU");
   std::string cpu_model = (cpu_env && *cpu_env) ? cpu_env : "Skylake-Client";
-  // Under KVM keep the host CPU only when the host is a real Intel CPU.
-  bool host_is_intel = false;
-  {
-    std::ifstream f("/proc/cpuinfo");
-    std::string line;
-    while (std::getline(f, line)) {
-      if (line.rfind("vendor_id", 0) == 0) {
-        host_is_intel = line.find("GenuineIntel") != std::string::npos;
-        break;
-      }
-    }
-  }
-  // A named model still reports the host CPUID vendor, so on an AMD host the
-  // guest says AuthenticAMD and Houdini refuses to start (run 125). The Intel
-  // vendor override fixes that. The retry after a stalled boot drops it again,
-  // because an Intel-only path on an AMD host is one suspected cause of a stall.
-  std::string host_cpu = sl::select_guest_cpu(kvm, host_is_intel, cpu_model,
-                                             I->plain_host_cpu);
+  // Under KVM the guest always gets the real host CPU, on Intel and on AMD.
+  // A named Intel model with an Intel vendor on an AMD host broke the boot
+  // outright (Fatal signal 7 SIGBUS loop in every 32-bit process, boot checks
+  // 209 and 210), so the vendor override is gone.
+  std::string host_cpu = sl::select_guest_cpu(kvm, cpu_model);
   // A test run can pin the guest CPU, so the named Intel model on an AMD host
   // can be compared with the plain host CPU in one pair of runs (SL_GUEST_CPU).
   if (const char* forced = getenv("SL_GUEST_CPU"); forced && *forced) {
@@ -1167,7 +1175,8 @@ static void boot_flow(Instance* I) {
     else if (want == "model") host_cpu = cpu_model;
     else host_cpu = want;
   }
-  logmsg("[" + I->id + "] guest cpu: " + (kvm ? host_cpu : cpu_model));
+  logmsg("[" + I->id + "] guest cpu: " + (kvm ? host_cpu : cpu_model) +
+         (kvm ? " (host vendor: " + host_vendor() + ")" : ""));
   if (kvm) { argv.insert(argv.end(), {"-accel", "kvm", "-cpu", host_cpu}); }
   else { argv.insert(argv.end(), {"-accel", "tcg,thread=multi", "-cpu", cpu_model}); }
   argv.insert(argv.end(), {"-smp", std::to_string(I->cpus), "-m", std::to_string(I->mem_mb),

@@ -4,14 +4,9 @@
 
 int main() {
   // TCG always gets the named model, so Houdini sees GenuineIntel.
-  assert(sl::select_guest_cpu(false, false, "Skylake-Client", false) == "Skylake-Client");
-  assert(sl::select_guest_cpu(false, true, "Skylake-Client", true) == "Skylake-Client");
+  assert(sl::select_guest_cpu(false, "Skylake-Client") == "Skylake-Client");
+  assert(sl::select_guest_cpu(false, "Skylake-Client") != "host");
 
-  // KVM on an Intel host: the host CPU itself.
-  assert(sl::select_guest_cpu(true, true, "Skylake-Client", false) == "host");
-
-  // KVM on an AMD host: the Intel vendor override, unless this is a retry.
-  assert(sl::select_guest_cpu(true, false, "Skylake-Client", false) ==
-         "Skylake-Client,vendor=GenuineIntel");
-  assert(sl::select_guest_cpu(true, false, "Skylake-Client", true) == "host");
+  // KVM always gets the real host CPU, on an Intel host and on an AMD host.
+  assert(sl::select_guest_cpu(true, "Skylake-Client") == "host");
 }

@@ -5,6 +5,14 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Fixed: the guest now always gets the real host CPU under KVM. An AMD host
+  used to get "Skylake-Client,vendor=GenuineIntel", and Android then died in a
+  crash loop (Fatal signal 7, SIGBUS) in every 32-bit process, so the guest
+  never came online. A named Intel model is still used under software
+  emulation, where Houdini needs it. The boot log now names the host CPU
+  vendor. Known limit: on an AMD host Houdini may refuse to start, which the
+  Houdini check step reports.
+
 - Added: `Boot check` now runs a farm mode check (`scripts/ci/farm-check.sh`)
   after the guest is online and before the instance stops. The daemon starts one
   extra instance through `POST /api/farm/start`, the check waits for it,
