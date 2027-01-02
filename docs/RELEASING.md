@@ -97,6 +97,12 @@ All three jobs must pass. Do not mark the release good before they do.
   README must speak about the new beta, not the old one.
 - **`continue-on-error` hides a broken job.** Do not put it back on the install
   jobs.
+- **A script test also runs inside the beta tarball.** The Build check unpacks the
+  beta tarball and runs the self test there. The tarball carries `scripts/` but
+  not `packaging/` or `snap/`, so a test that reads those files must print
+  `SKIP` and exit 0 when they are missing. `scripts/test-bump-package-pins.sh`
+  does this. If it does not, the Build check fails at "Packaged beta smoke
+  test".
 
 ## After the release
 
