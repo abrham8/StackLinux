@@ -502,6 +502,41 @@ if [[ "$(cat "$TMP_HOME/response.json")" != *'"preset":"large"'* ||
   fail "POST /api/window-size persistence"
 fi
 http_check "POST /api/window-size reset" POST /api/window-size '{"preset":"medium"}'
+
+# A bad preset is refused and must not touch the saved size.
+bad_code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 5 \
+  -X POST -H 'Content-Type: application/json' \
+  -d '{"preset":"huge"}' "$API/api/window-size" 2>/dev/null)"
+if [[ "$bad_code" == 4* ]] &&
+      [[ "$(cat "$TMP_HOME/window-size.json")" == *'"preset": "medium"'* ]]; then
+  pass "POST /api/window-size refuses a bad preset"
+else
+  fail "POST /api/window-size refuses a bad preset (HTTP $bad_code)"
+fi
+
+# scripts/window-size.sh reads and sets the same preset from a terminal.
+if ! size_out="$(bash "$ROOT/scripts/window-size.sh" --port "$PORT" 2>&1)"; then
+  fail "window-size.sh reads the preset"
+fi
+[[ "$size_out" == "medium (900x700)" ]] || fail "window-size.sh reads the preset (got: $size_out)"
+pass "window-size.sh reads the preset"
+if ! size_out="$(bash "$ROOT/scripts/window-size.sh" --port "$PORT" large 2>&1)"; then
+  fail "window-size.sh sets the preset"
+fi
+if [[ "$(cat "$TMP_HOME/window-size.json")" != *'"preset": "large"'* ]]; then
+  fail "window-size.sh sets the preset"
+fi
+pass "window-size.sh sets the preset"
+bash "$ROOT/scripts/window-size.sh" --port "$PORT" medium >/dev/null 2>&1
+if bash "$ROOT/scripts/window-size.sh" --port "$PORT" huge >/dev/null 2>&1; then
+  fail "window-size.sh refuses a bad preset"
+else
+  [[ $? -eq 2 ]] && pass "window-size.sh refuses a bad preset" || fail "window-size.sh refuses a bad preset"
+fi
+if [[ "$(cat "$TMP_HOME/window-size.json")" != *'"preset": "medium"'* ]]; then
+  fail "window-size.sh keeps the preset after a bad value"
+fi
+pass "window-size.sh keeps the preset after a bad value"
 http_check "GET /api/instances" GET /api/instances
 http_check "POST /api/instances" POST /api/instances '{"name":"smoke-test"}'
 http_check "GET /api/instances after create" GET /api/instances

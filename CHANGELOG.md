@@ -5,6 +5,17 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: `scripts/window-size.sh`. The three window size presets were only in
+  the launcher menu and in the daemon API. A script or a shortcut can now read
+  the preset, or set `small` (640x480), `medium` (900x700) or `large`
+  (1280x800), from a terminal. It refuses a bad preset and a bad port with exit
+  code 2, and says so when the daemon is not running.
+
+- Fixed: the Build check did not test that `/api/window-size` refuses a bad
+  preset. It now sends `huge` and checks the error reply and that the saved
+  preset did not change. It also runs `scripts/window-size.sh` against the
+  running daemon for the read, the set, the bad preset and the bad port.
+
 - Added: `scripts/promote-changelog.sh`. Before a release the notes sit under
   `## Unreleased`, and `scripts/check-release.sh` needs a heading that is
   exactly the release tag. This script renames that heading to the tag and
