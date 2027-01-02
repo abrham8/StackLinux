@@ -121,6 +121,13 @@ fi
 [[ "$snap_output" == *"PASS"* || "$snap_output" == *"SKIP"* ]] || fail "snap recipe check output"
 pass "test-snap --dry-run"
 
+if ! pins_output="$(bash "$ROOT/scripts/test-bump-package-pins.sh" 2>&1)"; then
+  printf '%s\n' "$pins_output" >&2
+  fail "bump-package-pins test"
+fi
+[[ "$pins_output" == *"all cases pass"* ]] || fail "bump-package-pins test output"
+pass "test-bump-package-pins"
+
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
   fail "release and README dry-run"
 fi
