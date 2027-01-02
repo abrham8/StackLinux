@@ -26,6 +26,10 @@ Every release here is a beta. Download the newest beta tarball from the
   source tarball and beta tarball) and that `README.md` names each one. That
   takes it from 13 checks to 18.
 
+- Added: `scripts/check-script-syntax.sh`. It runs `bash -n` on every `.sh`
+  file and a Python parse on every `.py` file under `scripts/`. A broken script
+  now fails the Build check before a beta is packed. The Build check runs it.
+
 - Added: `scripts/check-docs-links.sh`. It reads `README.md` and `docs/*.md`
   and fails when a relative link points at a file that does not exist. The
   Build check now runs it, so a moved picture or page shows up before a

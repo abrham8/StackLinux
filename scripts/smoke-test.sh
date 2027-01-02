@@ -128,6 +128,14 @@ fi
 [[ "$pins_output" == *"all cases pass"* || "$pins_output" == *"SKIP"* ]] || fail "bump-package-pins test output"
 pass "test-bump-package-pins"
 
+if ! syntax_output="$(bash "$ROOT/scripts/check-script-syntax.sh" 2>&1)"; then
+  printf '%s\n' "$syntax_output" >&2
+  fail "script syntax check"
+fi
+[[ "$syntax_output" == *"scripts parse"* || "$syntax_output" == *"SKIP"* ]] ||
+  fail "script syntax check output"
+pass "check-script-syntax"
+
 if ! links_output="$(bash "$ROOT/scripts/check-docs-links.sh" 2>&1)"; then
   printf '%s\n' "$links_output" >&2
   fail "docs link check"
