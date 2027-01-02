@@ -168,6 +168,14 @@ fi
   fail "pre-release test output"
 pass "test-pre-release"
 
+if ! shortcut_output="$(bash "$ROOT/scripts/test-make-shortcut.sh" 2>&1)"; then
+  printf '%s\n' "$shortcut_output" >&2
+  fail "make-shortcut test"
+fi
+[[ "$shortcut_output" == *"0 failed"* || "$shortcut_output" == *"SKIP"* ]] ||
+  fail "make-shortcut test output"
+pass "test-make-shortcut"
+
 if ! syntax_output="$(bash "$ROOT/scripts/check-script-syntax.sh" 2>&1)"; then
   printf '%s\n' "$syntax_output" >&2
   fail "script syntax check"

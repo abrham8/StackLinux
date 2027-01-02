@@ -5,6 +5,14 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: `scripts/test-make-shortcut.sh`. The desktop shortcut script had no
+  test. The new test runs it in a temporary `HOME`, so it never touches real
+  desktop files. It checks creating a shortcut and its fields (`Exec`, `Path`,
+  `Terminal`), that a messy label becomes one clean line and a backslash is
+  escaped, `--list` sorted, `--remove` and a second `--remove`, and the refusals
+  for a bad name, a label on `--remove` and an extra `--list` argument. It is
+  in the smoke test and needs no repo files.
+
 - Added: `scripts/pre-release.sh`. The release steps in `docs/RELEASING.md`
   were run by hand, and it is easy to skip one. The script builds the daemon,
   runs the smoke test and runs the release check in that order, and it stops at
