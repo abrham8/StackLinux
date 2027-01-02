@@ -3,6 +3,13 @@
 Every release here is a beta. Download the newest beta tarball from the
 [releases page](https://github.com/abrham8/StackLinux/releases).
 
+## Unreleased
+
+- Fixed: the Flatpak manifest and the Snap recipe named the v0.1.23-beta `.deb`
+  and its SHA-256. A new beta changes the `.deb`, so the build check failed on
+  both. They now point at the v0.1.24-beta `.deb`, and the Snap version is
+  `0.1.24-beta`.
+
 ## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils

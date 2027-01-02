@@ -1,6 +1,6 @@
 # StackLinux Snap.
 #
-# Takes the files from the released v0.1.23-beta .deb, so the snap needs no
+# Takes the files from the released v0.1.24-beta .deb, so the snap needs no
 # rebuild of the app. The .deb is downloaded at build time and checked against
 # its sha256.
 #
@@ -20,7 +20,7 @@
 name: stacklinux
 title: StackLinux
 base: core24
-version: '0.1.20-beta'
+version: '0.1.24-beta'
 summary: Android games and apps on your Linux desktop
 description: |
   StackLinux runs Android in a QEMU virtual machine and shows each app in its
@@ -47,9 +47,9 @@ parts:
   stacklinux:
     # Take the files from the released .deb, so the snap needs no rebuild.
     # update: the url and the sha256 of the .deb in README.md
-    source: https://github.com/abrham8/StackLinux/releases/download/v0.1.23-beta/StackLinux-v0.1.23-beta-amd64.deb
+    source: https://github.com/abrham8/StackLinux/releases/download/v0.1.24-beta/StackLinux-v0.1.24-beta-amd64.deb
     source-type: deb
-    source-checksum: sha256/834494dccff3d1f266cecf0b09741c1ef641f28ea5b7165854216654b4ec1a67
+    source-checksum: sha256/4913d2cee3e50199baacde4348236017cf0edc36ef24a4a851dbf38164c1ae1f
     plugin: dump
     organize:
       opt/stacklinux: stacklinux
