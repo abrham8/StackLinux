@@ -33,9 +33,14 @@ if [ "${1:-}" = "--dry-run" ]; then
   exit 0
 fi
 
-[ -f "$BUMP" ] || { fail "missing $BUMP"; exit 1; }
-[ -f "$MANIFEST" ] || { fail "missing $MANIFEST"; exit 1; }
-[ -f "$SNAP" ] || { fail "missing $SNAP"; exit 1; }
+# The beta tarball carries the scripts but not the packaging recipes, so this
+# test skips there (its self test runs the same scripts inside the package).
+for f in "$BUMP" "$MANIFEST" "$SNAP"; do
+  if [ ! -f "$f" ]; then
+    skip "no ${f#$ROOT/} here, the pin script test needs the repo"
+    exit 0
+  fi
+done
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

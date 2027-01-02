@@ -125,7 +125,7 @@ if ! pins_output="$(bash "$ROOT/scripts/test-bump-package-pins.sh" 2>&1)"; then
   printf '%s\n' "$pins_output" >&2
   fail "bump-package-pins test"
 fi
-[[ "$pins_output" == *"all cases pass"* ]] || fail "bump-package-pins test output"
+[[ "$pins_output" == *"all cases pass"* || "$pins_output" == *"SKIP"* ]] || fail "bump-package-pins test output"
 pass "test-bump-package-pins"
 
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
