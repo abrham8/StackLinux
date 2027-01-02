@@ -33,9 +33,11 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
   The check passed on a real guest in boot check 192: OK for the ABI list, the
   native bridge, the Houdini files and both binfmt entries, exit code 0.
 - Boot test: the workflow starts with a preflight step that stops in seconds on
-  a runner without a writable `/dev/kvm` or without an Intel CPU, and a failed
-  run retries once on a fresh runner. The guest frame rate probe is a normal
-  step of the test.
+  a runner without a writable `/dev/kvm` or on a host far too slow for KVM. A
+  non-Intel (AMD) host gets a warning and a real try, because the boot probe,
+  the wedge retry and the retry on a fresh runner now cover a stalled guest. A
+  failed run retries once on a fresh runner. The guest frame rate probe is a
+  normal step of the test.
 - Game window size: launcher Settings has a "Game window size" control for
   Small (640x480), Medium (900x700) and Large (1280x800), shipped in
   v0.1.16-beta. New game windows use it. A window you already resized keeps its
@@ -301,8 +303,9 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
 
 ## Next steps
 
-1. The boot test stops on AMD runners at the preflight step. Decide if those
-   runners may run it, or keep the Intel-only rule.
+1. Done: the boot test no longer stops on AMD runners. They are allowed with a
+   warning, and the boot retry covers a stalled guest. Only a missing `/dev/kvm`
+   or a very slow host still stops the check fast.
 2. Publish the Flatpak and Snap packages, or keep them as drafts.
 3. More real-game coverage for the arm64 path (Roblox and other ARM-only
    games). The docs and `scripts/check-arm64.sh` are done; the games still need
