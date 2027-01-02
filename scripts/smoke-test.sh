@@ -128,6 +128,14 @@ fi
 [[ "$pins_output" == *"all cases pass"* || "$pins_output" == *"SKIP"* ]] || fail "bump-package-pins test output"
 pass "test-bump-package-pins"
 
+if ! links_output="$(bash "$ROOT/scripts/check-docs-links.sh" 2>&1)"; then
+  printf '%s\n' "$links_output" >&2
+  fail "docs link check"
+fi
+[[ "$links_output" == *"relative links point at files"* || "$links_output" == *"SKIP"* ]] ||
+  fail "docs link check output"
+pass "check-docs-links"
+
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
   fail "release and README dry-run"
 fi

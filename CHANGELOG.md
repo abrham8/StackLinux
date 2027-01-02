@@ -20,6 +20,11 @@ Every release here is a beta. Download the newest beta tarball from the
   temporary copy of the two recipes and checks the edits, a repeat run, the
   dry run and the refused inputs. The Build check now runs it too.
 
+- Added: `scripts/check-docs-links.sh`. It reads `README.md` and `docs/*.md`
+  and fails when a relative link points at a file that does not exist. The
+  Build check now runs it, so a moved picture or page shows up before a
+  release.
+
 ## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils
