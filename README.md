@@ -627,6 +627,7 @@ docker run -d --name redroid --privileged \
 - `scripts/check-doc-paths.sh` — check that every `scripts/`, `packaging/`, `snap/` and `docs/` path named in the project documents exists; this catches a README command that points at a script that is gone.
 - `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256, and all six release files); `--dry-run`, `--asset <file>` and `--json` supported.
 - `scripts/test-check-release-json.sh` — test the `--json` report and the printed report of the release check.
+- `scripts/test-verify-beta.sh` — test the options and `--dry-run` plan of `scripts/verify-beta.sh`; it needs no QEMU.
 - `scripts/package-deb.sh`, `scripts/package-rpm.sh`, `scripts/package-arch.sh` - build Linux packages from the staged AppImage tree.
 - `scripts/test-package-linux.sh` - check the Linux package scripts; supports `--dry-run`.
 - `scripts/setup.sh` — rootless setup and build.

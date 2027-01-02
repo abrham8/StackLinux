@@ -144,6 +144,14 @@ fi
   fail "release check JSON test output"
 pass "test-check-release-json"
 
+if ! vbeta_output="$(bash "$ROOT/scripts/test-verify-beta.sh" 2>&1)"; then
+  printf '%s\n' "$vbeta_output" >&2
+  fail "verify-beta test"
+fi
+[[ "$vbeta_output" == *"all cases pass"* || "$vbeta_output" == *"SKIP"* ]] ||
+  fail "verify-beta test output"
+pass "test-verify-beta"
+
 if ! syntax_output="$(bash "$ROOT/scripts/check-script-syntax.sh" 2>&1)"; then
   printf '%s\n' "$syntax_output" >&2
   fail "script syntax check"

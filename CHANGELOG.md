@@ -58,6 +58,11 @@ Every release here is a beta. Download the newest beta tarball from the
   `scripts/test-check-release-json.sh` tests the JSON report, a failure case
   and the human report; the Build check runs it.
 
+- Added: `scripts/test-verify-beta.sh`. It tests `scripts/verify-beta.sh`
+  without QEMU: the `--dry-run` plan follows the options you give, and a bad
+  port, wait, backend, CPU count, memory size or bench time exits 2. The Build
+  check now runs it.
+
 ## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils
