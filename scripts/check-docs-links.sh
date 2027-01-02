@@ -9,8 +9,10 @@ set -uo pipefail
 ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 cd "$ROOT"
 
-if [ ! -f README.md ]; then
-  echo "SKIP: no README.md here, the link check needs the repo"
+# The beta tarball ships README.md but not docs/, so a missing docs/ means this
+# is an incomplete copy of the repo and the links cannot be judged here.
+if [ ! -f README.md ] || [ ! -d docs ]; then
+  echo "SKIP: no README.md or docs/ here, the link check needs the repo"
   exit 0
 fi
 

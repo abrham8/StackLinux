@@ -95,6 +95,10 @@ All three jobs must pass. Do not mark the release good before they do.
   `gh release upload`.
 - **A failed release check can be a stale document.** `PROJECT_STATUS.md` and the
   README must speak about the new beta, not the old one.
+- **The beta tarball has `README.md` but no `docs/`.** The README links to
+  pictures and pages in `docs/`, so a check that reads those links must print
+  `SKIP` when `docs/` is missing. Otherwise the packed beta smoke test fails on
+  links that are fine in the repo.
 - **`continue-on-error` hides a broken job.** Do not put it back on the install
   jobs.
 - **A script test also runs inside the beta tarball.** The Build check unpacks the
