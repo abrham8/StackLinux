@@ -5,6 +5,15 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: an exact window size. Before, a game window opened at one of three
+  presets only. `POST /api/window-size` now also takes `{"size":"1024x768"}`
+  from 320x240 up to 7680x4320, and `scripts/window-size.sh 1024x768` sets it
+  from a terminal. `GET /api/window-size` reports `custom` and the size, and
+  the daemon passes it to the viewer. A preset replaces a saved size, and a
+  saved size replaces a preset. A value out of range is refused and changes
+  nothing. The smoke test covers the size, the script, a bad size and the
+  reset.
+
 - Added: `scripts/test-make-shortcut.sh`. The desktop shortcut script had no
   test. The new test runs it in a temporary `HOME`, so it never touches real
   desktop files. It checks creating a shortcut and its fields (`Exec`, `Path`,

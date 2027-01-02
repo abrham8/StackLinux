@@ -553,6 +553,50 @@ if [[ "$(cat "$TMP_HOME/window-size.json")" != *'"preset": "medium"'* ]]; then
   fail "window-size.sh keeps the preset after a bad value"
 fi
 pass "window-size.sh keeps the preset after a bad value"
+
+# An exact size is saved instead of a preset, and the script can set it too.
+http_check "POST /api/window-size exact size" POST /api/window-size '{"size":"1024x768"}'
+if [[ "$(cat "$TMP_HOME/response.json")" != *'"size":"1024x768"'* ||
+      "$(cat "$TMP_HOME/response.json")" != *'"preset":"custom"'* ||
+      "$(cat "$TMP_HOME/window-size.json")" != *'"size": "1024x768"'* ]]; then
+  fail "POST /api/window-size exact size"
+fi
+pass "POST /api/window-size exact size"
+if ! size_out="$(bash "$ROOT/scripts/window-size.sh" --port "$PORT" 2>&1)"; then
+  fail "window-size.sh reads an exact size"
+fi
+[[ "$size_out" == "custom (1024x768)" ]] || fail "window-size.sh reads an exact size (got: $size_out)"
+pass "window-size.sh reads an exact size"
+if ! size_out="$(bash "$ROOT/scripts/window-size.sh" --port "$PORT" 1280x720 2>&1)"; then
+  fail "window-size.sh sets an exact size"
+fi
+[[ "$(cat "$TMP_HOME/window-size.json")" == *'"size": "1280x720"'* ]] ||
+  fail "window-size.sh sets an exact size"
+pass "window-size.sh sets an exact size"
+if bash "$ROOT/scripts/window-size.sh" --port "$PORT" 10x10 >/dev/null 2>&1; then
+  fail "window-size.sh refuses a size out of range"
+else
+  [[ $? -eq 2 ]] && pass "window-size.sh refuses a size out of range" || fail "window-size.sh refuses a size out of range"
+fi
+[[ "$(cat "$TMP_HOME/window-size.json")" == *'"size": "1280x720"'* ]] ||
+  fail "window-size.sh keeps the size after a bad value"
+pass "window-size.sh keeps the size after a bad value"
+bad_code="$(curl -s -o "$TMP_HOME/response.json" -w '%{http_code}' -m 5 \
+  -X POST -H 'Content-Type: application/json' \
+  -d '{"size":"huge"}' "$API/api/window-size" 2>/dev/null)"
+if [[ "$bad_code" == 4* ]] &&
+      [[ "$(cat "$TMP_HOME/window-size.json")" == *'"size": "1280x720"'* ]]; then
+  pass "POST /api/window-size refuses a bad size"
+else
+  fail "POST /api/window-size refuses a bad size (HTTP $bad_code)"
+fi
+bash "$ROOT/scripts/window-size.sh" --port "$PORT" medium >/dev/null 2>&1
+if [[ "$(cat "$TMP_HOME/window-size.json")" == *'"preset": "medium"'* &&
+      "$(cat "$TMP_HOME/window-size.json")" != *'"size"'* ]]; then
+  pass "a preset replaces a saved exact size"
+else
+  fail "a preset replaces a saved exact size"
+fi
 http_check "GET /api/instances" GET /api/instances
 http_check "POST /api/instances" POST /api/instances '{"name":"smoke-test"}'
 http_check "GET /api/instances after create" GET /api/instances

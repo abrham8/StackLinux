@@ -10,11 +10,13 @@
 #   bash scripts/window-size.sh small            set the preset to 640x480
 #   bash scripts/window-size.sh medium           set the preset to 900x700
 #   bash scripts/window-size.sh large            set the preset to 1280x800
+#   bash scripts/window-size.sh 1024x768         set an exact size
 #   bash scripts/window-size.sh --port 19401     use another daemon port
 #
-# The preset is saved by the daemon in ~/.local/share/stacklinux/window-size.json,
-# so it stays after a restart. A new window takes the preset that is set when it
-# opens. Windows that are already open keep their size.
+# The size is saved by the daemon in ~/.local/share/stacklinux/window-size.json,
+# so it stays after a restart. A new window takes the size that is set when it
+# opens. Windows that are already open keep their size. An exact size can be
+# 320x240 up to 7680x4320.
 #
 # Exit code 0 on success, 1 when the daemon does not answer, 2 for bad input.
 
@@ -61,12 +63,24 @@ if ! printf '%s' "$port" | grep -Eq '^[0-9]+$' || [ "$port" -lt 1 ] || [ "$port"
   exit 2
 fi
 
+custom=""
 if [ -n "$preset" ]; then
   case "$preset" in
     small|medium|large) ;;
     *)
-      echo "window-size: preset must be small, medium or large (got $preset)" >&2
-      exit 2
+      # An exact size: WxH, both numbers, in the range the daemon accepts.
+      if printf '%s' "$preset" | grep -Eq '^[0-9]{1,4}x[0-9]{1,4}$'; then
+        w="${preset%x*}"
+        h="${preset#*x}"
+        if [ "$w" -lt 320 ] || [ "$w" -gt 7680 ] || [ "$h" -lt 240 ] || [ "$h" -gt 4320 ]; then
+          echo "window-size: size must be 320x240 up to 7680x4320 (got $preset)" >&2
+          exit 2
+        fi
+        custom="$preset"
+      else
+        echo "window-size: give small, medium, large or a size like 1024x768 (got $preset)" >&2
+        exit 2
+      fi
       ;;
   esac
 fi
@@ -84,17 +98,24 @@ if [ -z "$preset" ]; then
     echo "window-size: the daemon sent no preset" >&2
     exit 1
   fi
+  current_size="$(printf '%s' "$reply" | sed -n 's/.*"size"[[:space:]]*:[[:space:]]*"\([0-9]*x[0-9]*\)".*/\1/p')"
   case "$current" in
     small) echo "small (640x480)" ;;
     medium) echo "medium (900x700)" ;;
     large) echo "large (1280x800)" ;;
+    custom) echo "custom ($current_size)" ;;
     *) echo "$current" ;;
   esac
   exit 0
 fi
 
+body="{\"preset\":\"$preset\"}"
+if [ -n "$custom" ]; then
+  body="{\"size\":\"$custom\"}"
+fi
+
 if ! reply="$(curl -s -m 5 -X POST -H 'Content-Type: application/json' \
-    -d "{\"preset\":\"$preset\"}" "$api/api/window-size" 2>/dev/null)" || [ -z "$reply" ]; then
+    -d "$body" "$api/api/window-size" 2>/dev/null)" || [ -z "$reply" ]; then
   echo "window-size: the StackLinux daemon is not answering on port $port" >&2
   exit 1
 fi
@@ -104,6 +125,10 @@ if [ "$(printf '%s' "$reply" | sed -n 's/.*"ok"[[:space:]]*:[[:space:]]*\(true\|
   exit 1
 fi
 
+if [ -n "$custom" ]; then
+  echo "window size set to $custom"
+  exit 0
+fi
 case "$preset" in
   small) echo "window size set to small (640x480)" ;;
   medium) echo "window size set to medium (900x700)" ;;

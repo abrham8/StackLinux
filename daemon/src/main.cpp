@@ -59,7 +59,40 @@ static int decoder_budget_max() {
 
 static sl::DecoderBudget g_decoder_budget(decoder_budget_max());
 
+// A custom window size is "WxH" with both numbers in a sane range, so a typo
+// cannot ask for a window bigger than any screen.
+static bool parse_window_size(const std::string& value, int& width, int& height) {
+  const size_t x = value.find('x');
+  if (x == std::string::npos || x == 0 || x + 1 >= value.size()) return false;
+  const std::string w = value.substr(0, x);
+  const std::string h = value.substr(x + 1);
+  if (w.size() > 4 || h.size() > 4) return false;
+  for (char c : w) if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+  for (char c : h) if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+  width = std::stoi(w);
+  height = std::stoi(h);
+  return width >= 320 && width <= 7680 && height >= 240 && height <= 4320;
+}
+
+// A saved custom size wins over the preset. An empty result means no custom
+// size is saved, or the saved one is not usable.
+static std::string own_window_size_custom() {
+  std::ifstream input(g_home + "/window-size.json");
+  if (!input) return "";
+  try {
+    json value;
+    input >> value;
+    const std::string size = value.value("size", "");
+    int width = 0;
+    int height = 0;
+    if (parse_window_size(size, width, height)) return size;
+  } catch (...) {
+  }
+  return "";
+}
+
 static std::string own_window_size_preset() {
+  if (!own_window_size_custom().empty()) return "custom";
   std::ifstream input(g_home + "/window-size.json");
   if (input) {
     try {
@@ -74,6 +107,8 @@ static std::string own_window_size_preset() {
 }
 
 static std::string own_window_size() {
+  const std::string custom = own_window_size_custom();
+  if (!custom.empty()) return custom;
   const std::string preset = own_window_size_preset();
   if (preset == "small") return "640x480";
   if (preset == "large") return "1280x800";
@@ -3435,19 +3470,33 @@ int main(int argc, char** argv) {
   });
 
   srv.route("GET", "/api/window-size", [&](const HttpReq&) {
-    return from_json(json{{"ok", true}, {"preset", own_window_size_preset()}});
+    return from_json(json{{"ok", true},
+                          {"preset", own_window_size_preset()},
+                          {"size", own_window_size()}});
   });
 
   srv.route("POST", "/api/window-size", [&](const HttpReq& req) {
     json body;
     try { body = json::parse(req.body); } catch (...) { return from_json(err_json("invalid JSON")); }
     if (!body.is_object()) return from_json(err_json("invalid window size preset"));
+    // Either a preset or an exact "WxH" size. A saved size replaces an older
+    // preset, and a preset replaces an older saved size.
+    const std::string size = body.value("size", "");
+    if (!size.empty()) {
+      int width = 0;
+      int height = 0;
+      if (!parse_window_size(size, width, height))
+        return from_json(err_json("invalid window size (use WxH, 320x240 to 7680x4320)"));
+      if (!write_file(g_home + "/window-size.json", json{{"size", size}}.dump(2) + "\n"))
+        return from_json(err_json("could not save window size", 500));
+      return from_json(json{{"ok", true}, {"preset", "custom"}, {"size", size}});
+    }
     const std::string preset = body.value("preset", "");
     if (preset != "small" && preset != "medium" && preset != "large")
       return from_json(err_json("invalid window size preset"));
     if (!write_file(g_home + "/window-size.json", json{{"preset", preset}}.dump(2) + "\n"))
       return from_json(err_json("could not save window size", 500));
-    return from_json(json{{"ok", true}, {"preset", preset}});
+    return from_json(json{{"ok", true}, {"preset", preset}, {"size", own_window_size()}});
   });
 
   srv.route("GET", "/api/instances", [&](const HttpReq&) { return from_json(json{{"instances", instance_list()}}); });

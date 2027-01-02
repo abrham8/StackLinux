@@ -621,7 +621,7 @@ docker run -d --name redroid --privileged \
 - `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk); supports `--quiet` and `--json`.
 - `scripts/make-shortcut.sh` — create, list or remove desktop-menu shortcuts.
 - `scripts/own-window.sh` — open an installed app in its own window.
-- `scripts/window-size.sh` — read or set the window size preset (`small` 640x480, `medium` 900x700, `large` 1280x800) from a terminal; new windows take it when they open.
+- `scripts/window-size.sh` — read or set the window size (`small` 640x480, `medium` 900x700, `large` 1280x800, or an exact size such as `1024x768`) from a terminal; new windows take it when they open. The launcher menu sets the three presets, and a preset replaces an exact size.
 - `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096; frame rate is measured after a warm-up, `--bench <seconds>` default 10).
 - `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
 - `scripts/check-script-syntax.sh` — check that every `.sh` and `.py` script in `scripts/` parses.
