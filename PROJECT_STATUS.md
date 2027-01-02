@@ -46,15 +46,17 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
   closed. Issue #31 (beta tarballs) is the only open issue.
 - Before a release: `make -C daemon`, `bash scripts/smoke-test.sh`, and
   `bash scripts/check-release.sh`. `docs/RELEASING.md` lists the full order.
-- The Build check runs `scripts/smoke-test.sh`. Four of its checks guard the
+- The Build check runs `scripts/smoke-test.sh`. Five of its checks guard the
   release itself: `scripts/test-bump-package-pins.sh` (16 cases around the
   Flatpak and Snap pins), `scripts/check-docs-links.sh` (every relative link
   in the repo's Markdown, `docs/` included, points at a real file),
   `scripts/check-doc-paths.sh` (every `scripts/`, `packaging/`, `snap/` or
   `docs/` path named in those documents exists) and
   `scripts/check-script-syntax.sh` (every `.sh` and `.py` under `scripts/`
-  parses). The first three print `SKIP` inside the beta tarball, which does
-  not carry `packaging/`, `snap/` or `docs/`.
+  parses) and `scripts/test-check-release-json.sh` (the release check prints
+  one JSON report and its counts match the lines). The first three print
+  `SKIP` inside the beta tarball, which does not carry `packaging/`, `snap/`
+  or `docs/`.
 - The sections below are history from 2026-12-27 and earlier.
 
 ## Latest cloud test (2026-12-27)

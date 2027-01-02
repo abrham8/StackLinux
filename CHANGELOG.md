@@ -51,6 +51,13 @@ Every release here is a beta. Download the newest beta tarball from the
   proves the JSON parses and the counts match the lines; the Build check runs
   it.
 
+- Added: `scripts/check-release.sh --json`. The release check also prints its
+  report as one JSON object (`dry_run`, `tag`, `release_tag`, `readme_tag`,
+  `checks`, `counts`, `verdict`), so a status page or release script can read
+  it. The printed report and the exit code did not change. A new
+  `scripts/test-check-release-json.sh` tests the JSON report, a failure case
+  and the human report; the Build check runs it.
+
 ## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils

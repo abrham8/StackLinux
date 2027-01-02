@@ -122,13 +122,17 @@ Check that this download section matches the real release and the file:
 bash scripts/check-release.sh             # newest beta release, downloads the asset
 bash scripts/check-release.sh v0.1.24-beta  # one tag
 bash scripts/check-release.sh --dry-run   # README checks only, no network
+bash scripts/check-release.sh --json      # print one JSON report
 ```
 
 It compares the tag, the asset name, the size and the SHA-256 with GitHub,
 and fails when the README is out of date. It also checks that the release
 carries all six files (AppImage, `.deb`, `.rpm`, `PKGBUILD`, Arch source tarball
 and beta tarball) and that this README names each one. CI runs it on every push
-to `main`.
+to `main`. With `--json` it prints one object with `dry_run`, `tag`,
+`release_tag`, `readme_tag`, `checks`, `counts` and `verdict`. The exit code is
+the same as in the printed report. `bash scripts/test-check-release-json.sh`
+tests both forms.
 
 ## Quick start
 
@@ -621,7 +625,8 @@ docker run -d --name redroid --privileged \
 - `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
 - `scripts/check-script-syntax.sh` — check that every `.sh` and `.py` script in `scripts/` parses.
 - `scripts/check-doc-paths.sh` — check that every `scripts/`, `packaging/`, `snap/` and `docs/` path named in the project documents exists; this catches a README command that points at a script that is gone.
-- `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256, and all six release files); `--dry-run` and `--asset <file>` supported.
+- `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256, and all six release files); `--dry-run`, `--asset <file>` and `--json` supported.
+- `scripts/test-check-release-json.sh` — test the `--json` report and the printed report of the release check.
 - `scripts/package-deb.sh`, `scripts/package-rpm.sh`, `scripts/package-arch.sh` - build Linux packages from the staged AppImage tree.
 - `scripts/test-package-linux.sh` - check the Linux package scripts; supports `--dry-run`.
 - `scripts/setup.sh` — rootless setup and build.

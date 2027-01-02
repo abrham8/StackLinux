@@ -10,6 +10,7 @@
 #   bash scripts/check-release.sh v0.1.7-beta  # one tag
 #   bash scripts/check-release.sh --dry-run    # README checks only, no network
 #   bash scripts/check-release.sh --asset FILE # use a local file, no download
+#   bash scripts/check-release.sh --json       # print one JSON report (for scripts)
 #
 # Environment:
 #   SL_REPO      owner/name of the repo (default: abrham8/StackLinux)
@@ -25,11 +26,13 @@ CHANGELOG="$ROOT/CHANGELOG.md"
 REPO="${SL_REPO:-abrham8/StackLinux}"
 TAG=""
 DRY_RUN=0
+JSON=0
 ASSET_FILE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --json) JSON=1 ;;
     --asset)
       shift
       ASSET_FILE="${1:-}"
@@ -59,12 +62,64 @@ done
 
 PASS=0
 FAIL=0
-pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
-fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
+RESULTS="$(mktemp)"
+trap 'rm -f "$RESULTS"' EXIT
+pass() {
+  PASS=$((PASS + 1))
+  printf 'PASS\t%s\n' "$1" >> "$RESULTS"
+  [ "$JSON" -eq 1 ] || echo "PASS: $1"
+}
+fail() {
+  FAIL=$((FAIL + 1))
+  printf 'FAIL\t%s\n' "$1" >> "$RESULTS"
+  [ "$JSON" -eq 1 ] || echo "FAIL: $1"
+}
+# Print the report in the chosen form and exit. Human output is the old one.
+finish() {
+  if [ "$JSON" -eq 1 ]; then
+    python3 - "$RESULTS" "$PASS" "$FAIL" "$DRY_RUN" "$TAG" "${readme_tag:-}" "${rel_tag:-}" <<'PY'
+import json, sys
+path, npass, nfail, dry, tag, readme_tag, rel_tag = sys.argv[1:8]
+checks = []
+try:
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if "\t" not in line:
+                continue
+            status, text = line.split("\t", 1)
+            checks.append({"status": status, "text": text})
+except OSError:
+    pass
+counts = {"pass": int(npass), "fail": int(nfail)}
+verdict = "release matches README" if counts["fail"] == 0 else "%d check(s) failed" % counts["fail"]
+doc = {
+    "dry_run": dry == "1",
+    "tag": tag or readme_tag,
+    "release_tag": rel_tag,
+    "readme_tag": readme_tag,
+    "checks": checks,
+    "counts": counts,
+    "verdict": verdict,
+}
+print(json.dumps(doc, indent=2))
+PY
+  else
+    if [ "${1:-}" = "dry run" ]; then
+      echo
+      echo "check-release dry run: $PASS passed, $FAIL failed"
+    else
+      echo
+      echo "check-release: $PASS passed, $FAIL failed"
+    fi
+  fi
+  [ "$FAIL" -eq 0 ] || exit 1
+  exit 0
+}
 
 if [ ! -f "$README" ]; then
-  echo "FAIL: README.md not found at $README"
-  exit 1
+  fail "README.md not found at $README"
+  finish
 fi
 
 # Pull the download facts out of the README.
@@ -118,10 +173,7 @@ if [ -n "$readme_tag" ]; then
   fi
 fi
 if [ "$DRY_RUN" -eq 1 ]; then
-  echo
-  echo "check-release dry run: $PASS passed, $FAIL failed"
-  [ "$FAIL" -eq 0 ] || exit 1
-  exit 0
+  finish "dry run"
 fi
 
 # Ask the GitHub API about the release.
@@ -137,13 +189,11 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   hdr=(-H "Authorization: Bearer $GITHUB_TOKEN")
 fi
 tmpdir="$(mktemp -d)"
-trap 'rm -rf "$tmpdir"' EXIT
+trap 'rm -rf "$tmpdir" "$RESULTS"' EXIT
 
 if ! curl -fsSL "${hdr[@]}" -H "Accept: application/vnd.github+json" "$url" -o "$tmpdir/release.json"; then
   fail "could not read release info from $url"
-  echo
-  echo "check-release: $PASS passed, $FAIL failed"
-  exit 1
+  finish
 fi
 
 api_info="$(python3 - "$tmpdir/release.json" <<'PY'
@@ -200,9 +250,8 @@ EOF
 if [ -n "$rel_tag" ]; then
   pass "release found: $rel_tag"
 else
-  echo
-  echo "check-release: $PASS passed, $FAIL failed"
-  exit 1
+  FAIL=$((FAIL + 1))
+  finish
 fi
 
 if [ -n "$rel_name" ]; then
@@ -291,6 +340,4 @@ if [ -n "${got_file:-}" ]; then
   fi
 fi
 
-echo
-echo "check-release: $PASS passed, $FAIL failed"
-[ "$FAIL" -eq 0 ] || exit 1
+finish

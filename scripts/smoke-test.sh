@@ -136,6 +136,14 @@ fi
   fail "host check test output"
 pass "test-check-host"
 
+if ! reljson_output="$(bash "$ROOT/scripts/test-check-release-json.sh" 2>&1)"; then
+  printf '%s\n' "$reljson_output" >&2
+  fail "release check JSON test"
+fi
+[[ "$reljson_output" == *"all cases pass"* || "$reljson_output" == *"SKIP"* ]] ||
+  fail "release check JSON test output"
+pass "test-check-release-json"
+
 if ! syntax_output="$(bash "$ROOT/scripts/check-script-syntax.sh" 2>&1)"; then
   printf '%s\n' "$syntax_output" >&2
   fail "script syntax check"
