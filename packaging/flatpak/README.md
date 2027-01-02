@@ -4,6 +4,10 @@
 It takes the files from the released `.deb` of the current beta, so it needs
 no rebuild of the app. The `.deb` download is checked against its `sha256`.
 
+For a new beta, run `bash scripts/bump-package-pins.sh <tag>` from the repo
+root. It writes the url and the SHA-256 in both this manifest and
+`snap/snapcraft.yaml`, then runs the two recipe checks.
+
 The package is not published yet. It is built locally or in the
 `packages-extra.yml` workflow.
 

@@ -10,6 +10,12 @@ Every release here is a beta. Download the newest beta tarball from the
   both. They now point at the v0.1.24-beta `.deb`, and the Snap version is
   `0.1.24-beta`.
 
+- Added: `scripts/bump-package-pins.sh`. For a new beta it reads the released
+  `.deb` and its SHA-256 from GitHub, writes them into the Flatpak manifest and
+  the Snap recipe (plus the Snap version), and then runs `test-flatpak.sh` and
+  `test-snap.sh`. This edits the two files that broke the build check, in one
+  step.
+
 ## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils

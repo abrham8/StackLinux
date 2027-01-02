@@ -9,8 +9,9 @@
 #     /tmp/build packaging/flatpak/io.github.abrham8.StackLinux.yml
 #   flatpak build-bundle /tmp/repo stacklinux.flatpak io.github.abrham8.StackLinux
 #
-# When a new beta comes out, change the two lines marked "update": the url and
-# the sha256 of the .deb in README.md.
+# When a new beta comes out, run scripts/bump-package-pins.sh <tag>. It writes
+# the url and the sha256 below (and the same lines in snap/snapcraft.yaml), then
+# runs the two recipe checks.
 #
 # The Android image (about 920 MB) is not in the package. The app downloads it
 # on first run, the same as the AppImage, the .deb, the .rpm and the Arch
