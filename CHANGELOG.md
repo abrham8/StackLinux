@@ -5,6 +5,17 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: `scripts/promote-changelog.sh`. Before a release the notes sit under
+  `## Unreleased`, and `scripts/check-release.sh` needs a heading that is
+  exactly the release tag. This script renames that heading to the tag and
+  opens a new empty `## Unreleased` above it, in one step. It refuses a tag that
+  is not `vX.Y.Z-beta`, a tag that already has a section, and a changelog with
+  no `## Unreleased` heading. `--dry-run` shows the change and edits nothing.
+
+- Added: `scripts/test-promote-changelog.sh`, 22 cases on a temporary
+  changelog, so it needs no repo files and works in the beta tarball. The Build
+  check runs it.
+
 - Fixed: the Flatpak manifest and the Snap recipe named the v0.1.23-beta `.deb`
   and its SHA-256. A new beta changes the `.deb`, so the build check failed on
   both. They now point at the v0.1.24-beta `.deb`, and the Snap version is

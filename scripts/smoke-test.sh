@@ -152,6 +152,14 @@ fi
   fail "verify-beta test output"
 pass "test-verify-beta"
 
+if ! promote_output="$(bash "$ROOT/scripts/test-promote-changelog.sh" 2>&1)"; then
+  printf '%s\n' "$promote_output" >&2
+  fail "promote-changelog test"
+fi
+[[ "$promote_output" == *"0 failed"* || "$promote_output" == *"SKIP"* ]] ||
+  fail "promote-changelog test output"
+pass "test-promote-changelog"
+
 if ! syntax_output="$(bash "$ROOT/scripts/check-script-syntax.sh" 2>&1)"; then
   printf '%s\n' "$syntax_output" >&2
   fail "script syntax check"
