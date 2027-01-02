@@ -260,10 +260,15 @@ can run. It changes nothing.
 ```sh
 bash scripts/check-host.sh           # full report
 bash scripts/check-host.sh --quiet   # only the problems and the verdict
+bash scripts/check-host.sh --json    # the same report as one JSON object
 ```
 
 It exits 0 when the QEMU demo can start and 1 when something must be fixed
-first, so a setup script can call it before doing any work.
+first, so a setup script can call it before doing any work. The `--json` report
+holds `machine`, `checks` (each with `level`, `text` and `detail`), `counts`
+and `verdict`, so a tool or a status page reads it without parsing the printed
+text. `bash scripts/test-check-host.sh` runs the check three ways and proves the
+report still reads as JSON on any Linux host.
 
 ## Reporting a problem
 
@@ -609,7 +614,7 @@ docker run -d --name redroid --privileged \
 - `launcher/stacklinux-launcher.cpp` — the X11 launcher hub for instances and apps.
 - Launcher design based on AndroidBox by Wolklaw, MIT.
 - `viewer/stacklinux-viewer.cpp` — the X11 host window.
-- `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk).
+- `scripts/check-host.sh` — host readiness report (KVM, GPU, X11, binder, disk); supports `--quiet` and `--json`.
 - `scripts/make-shortcut.sh` — create, list or remove desktop-menu shortcuts.
 - `scripts/own-window.sh` — open an installed app in its own window.
 - `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096; frame rate is measured after a warm-up, `--bench <seconds>` default 10).

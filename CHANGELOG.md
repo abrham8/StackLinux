@@ -43,6 +43,14 @@ Every release here is a beta. Download the newest beta tarball from the
   path does not exist. It prints `SKIP` in the beta tarball. The Build check
   runs it.
 
+- Added: `scripts/check-host.sh --json`. The host check printed a report for
+  people only, so a setup script had to read the text. It now also prints one
+  JSON object with `machine`, `checks`, `counts` and `verdict`, and the exit
+  code is the same. The printed report did not change. A new
+  `scripts/test-check-host.sh` runs the check three ways on any Linux host and
+  proves the JSON parses and the counts match the lines; the Build check runs
+  it.
+
 ## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils

@@ -128,6 +128,14 @@ fi
 [[ "$pins_output" == *"all cases pass"* || "$pins_output" == *"SKIP"* ]] || fail "bump-package-pins test output"
 pass "test-bump-package-pins"
 
+if ! host_output="$(bash "$ROOT/scripts/test-check-host.sh" 2>&1)"; then
+  printf '%s\n' "$host_output" >&2
+  fail "host check test"
+fi
+[[ "$host_output" == *"all cases pass"* || "$host_output" == *"SKIP"* ]] ||
+  fail "host check test output"
+pass "test-check-host"
+
 if ! syntax_output="$(bash "$ROOT/scripts/check-script-syntax.sh" 2>&1)"; then
   printf '%s\n' "$syntax_output" >&2
   fail "script syntax check"
