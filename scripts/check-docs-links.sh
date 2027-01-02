@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Check that every relative link in README.md and docs/*.md points at a file
-# that exists. Links that start with http, https, mailto or # are skipped.
+# Check that every relative link in the repo's Markdown points at a file that
+# exists. That covers README.md, CHANGELOG.md, PROJECT_STATUS.md and every .md
+# under docs/, at any depth. Links that start with http, https, mailto or #
+# are skipped.
 # Usage: bash scripts/check-docs-links.sh [repo-root]
 set -uo pipefail
 
 ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 cd "$ROOT"
 
-if [ ! -f README.md ] || [ ! -d docs ]; then
-  echo "SKIP: no README.md or docs/ here, the link check needs the repo"
+if [ ! -f README.md ]; then
+  echo "SKIP: no README.md here, the link check needs the repo"
   exit 0
 fi
 
@@ -16,10 +18,16 @@ python3 - "$ROOT" <<'PY'
 import os, re, sys
 
 root = sys.argv[1]
-files = ["README.md"] + sorted(
-    os.path.join("docs", f) for f in os.listdir(os.path.join(root, "docs"))
-    if f.endswith(".md")
-)
+SKIP_DIRS = {".git", "build", "dist", "node_modules", ".toolchain", "android"}
+files = []
+for base_dir, dirs, names in os.walk(root):
+    dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+    for name in sorted(names):
+        if not name.endswith(".md"):
+            continue
+        rel = os.path.relpath(os.path.join(base_dir, name), root)
+        files.append(rel)
+files.sort()
 link_re = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 bad = []
 count = 0

@@ -30,9 +30,10 @@ Every release here is a beta. Download the newest beta tarball from the
   file and a Python parse on every `.py` file under `scripts/`. A broken script
   now fails the Build check before a beta is packed. The Build check runs it.
 
-- Added: `scripts/check-docs-links.sh`. It reads `README.md` and `docs/*.md`
-  and fails when a relative link points at a file that does not exist. The
-  Build check now runs it, so a moved picture or page shows up before a
+- Added: `scripts/check-docs-links.sh`. It reads every Markdown file in the
+  repo (`README.md`, `CHANGELOG.md`, `PROJECT_STATUS.md` and `docs/` at any
+  depth) and fails when a relative link points at a file that does not exist.
+  The Build check now runs it, so a moved picture or page shows up before a
   release.
 
 ## v0.1.24-beta
