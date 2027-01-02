@@ -20,6 +20,12 @@ Every release here is a beta. Download the newest beta tarball from the
   temporary copy of the two recipes and checks the edits, a repeat run, the
   dry run and the refused inputs. The Build check now runs it too.
 
+- Fixed: `scripts/check-release.sh` checked only the beta tarball, so a release
+  that lost its `.rpm` or `PKGBUILD` upload still passed. It now checks that the
+  release carries all six files (AppImage, `.deb`, `.rpm`, `PKGBUILD`, Arch
+  source tarball and beta tarball) and that `README.md` names each one. That
+  takes it from 13 checks to 18.
+
 - Added: `scripts/check-docs-links.sh`. It reads `README.md` and `docs/*.md`
   and fails when a relative link points at a file that does not exist. The
   Build check now runs it, so a moved picture or page shows up before a

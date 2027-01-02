@@ -176,10 +176,13 @@ if digest.startswith("sha256:"):
     digest = digest[len("sha256:"):]
 print("DIGEST\t%s" % digest)
 print("URL\t%s" % a.get("browser_download_url", ""))
+for a in rel.get("assets", []):
+    print("ASSET\t%s" % a.get("name", ""))
 PY
 )"
 
 rel_tag=""; rel_name=""; rel_size=""; rel_digest=""; rel_url=""
+rel_assets=()
 while IFS=$'\t' read -r key val; do
   case "$key" in
     ERR) fail "$val" ;;
@@ -188,6 +191,7 @@ while IFS=$'\t' read -r key val; do
     SIZE) rel_size="$val" ;;
     DIGEST) rel_digest="$val" ;;
     URL) rel_url="$val" ;;
+    ASSET) rel_assets+=("$val") ;;
   esac
 done <<EOF
 $api_info
@@ -217,6 +221,31 @@ if [ -n "$readme_asset" ] && [ "$readme_asset" = "$rel_name" ]; then
 else
   fail "README asset $readme_asset does not match release asset $rel_name"
 fi
+# Every file a beta release must carry. The release page links all of them, so
+# a lost upload or a renamed file shows up here, not on the download page later.
+check_asset() {
+  local pattern="$1" label="$2" name="" found=""
+  for name in "${rel_assets[@]}"; do
+    # shellcheck disable=SC2053
+    if [[ "$name" == $pattern ]]; then
+      found="$name"
+      break
+    fi
+  done
+  if [ -z "$found" ]; then
+    fail "release has no $label"
+  elif grep -Fq "$found" "$README"; then
+    pass "release carries the $label ($found), and README names it"
+  else
+    fail "README does not name the $label $found"
+  fi
+}
+check_asset '*.AppImage' 'AppImage'
+check_asset '*-amd64.deb' '.deb package'
+check_asset '*-1.x86_64.rpm' '.rpm package'
+check_asset 'PKGBUILD' 'Arch build file'
+check_asset 'stacklinux-v*-x86_64.tar.gz' 'Arch source tarball'
+
 if readme_has_sha "$rel_digest"; then
   pass "README SHA-256 matches the release digest"
 elif [ -z "$rel_digest" ]; then

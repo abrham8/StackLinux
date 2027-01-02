@@ -71,7 +71,7 @@ before.
 ## 5. Check everything
 
 ```sh
-bash scripts/check-release.sh v0.1.25-beta   # downloads the beta tarball, 13 checks
+bash scripts/check-release.sh v0.1.25-beta   # downloads the beta tarball, 18 checks
 bash scripts/check-release.sh --dry-run      # README only, no network
 ```
 

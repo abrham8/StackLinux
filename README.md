@@ -125,7 +125,10 @@ bash scripts/check-release.sh --dry-run   # README checks only, no network
 ```
 
 It compares the tag, the asset name, the size and the SHA-256 with GitHub,
-and fails when the README is out of date. CI runs it on every push to `main`.
+and fails when the README is out of date. It also checks that the release
+carries all six files (AppImage, `.deb`, `.rpm`, `PKGBUILD`, Arch source tarball
+and beta tarball) and that this README names each one. CI runs it on every push
+to `main`.
 
 ## Quick start
 
@@ -611,7 +614,7 @@ docker run -d --name redroid --privileged \
 - `scripts/own-window.sh` — open an installed app in its own window.
 - `scripts/verify-beta.sh` — end-to-end beta check (boot, frame rate, own window; new instances get `--cpus <n>` default 4 and `--mem <MB>` default 4096; frame rate is measured after a warm-up, `--bench <seconds>` default 10).
 - `scripts/test-stream-recover.sh` — terminate the instance's ffmpeg child and verify stream recovery; supports `--dry-run`.
-- `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256); `--dry-run` and `--asset <file>` supported.
+- `scripts/check-release.sh` — verify the beta download in this README against the GitHub release (tag, asset, size, SHA-256, and all six release files); `--dry-run` and `--asset <file>` supported.
 - `scripts/package-deb.sh`, `scripts/package-rpm.sh`, `scripts/package-arch.sh` - build Linux packages from the staged AppImage tree.
 - `scripts/test-package-linux.sh` - check the Linux package scripts; supports `--dry-run`.
 - `scripts/setup.sh` — rootless setup and build.
