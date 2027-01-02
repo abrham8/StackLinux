@@ -160,6 +160,14 @@ fi
   fail "promote-changelog test output"
 pass "test-promote-changelog"
 
+if ! pre_output="$(bash "$ROOT/scripts/test-pre-release.sh" 2>&1)"; then
+  printf '%s\n' "$pre_output" >&2
+  fail "pre-release test"
+fi
+[[ "$pre_output" == *"0 failed"* || "$pre_output" == *"SKIP"* ]] ||
+  fail "pre-release test output"
+pass "test-pre-release"
+
 if ! syntax_output="$(bash "$ROOT/scripts/check-script-syntax.sh" 2>&1)"; then
   printf '%s\n' "$syntax_output" >&2
   fail "script syntax check"

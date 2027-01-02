@@ -630,6 +630,8 @@ docker run -d --name redroid --privileged \
 - `scripts/test-check-release-json.sh` — test the `--json` report and the printed report of the release check.
 - `scripts/promote-changelog.sh` — move the CHANGELOG `## Unreleased` section to a release tag (for example `v0.1.25-beta`) and open a new empty `## Unreleased`; `--dry-run` supported.
 - `scripts/test-promote-changelog.sh` — test the promote script on a temporary changelog; it needs no repo files.
+- `scripts/pre-release.sh` — run the three release steps in order (`make -C daemon`, the smoke test, the release check) and stop at the first one that fails; `--dry-run` and `--skip-build`, `--skip-smoke`, `--skip-release` supported.
+- `scripts/test-pre-release.sh` — test the pre-release script with stub steps; it needs no repo files.
 - `scripts/test-verify-beta.sh` — test the options and `--dry-run` plan of `scripts/verify-beta.sh`; it needs no QEMU.
 - `scripts/package-deb.sh`, `scripts/package-rpm.sh`, `scripts/package-arch.sh` - build Linux packages from the staged AppImage tree.
 - `scripts/test-package-linux.sh` - check the Linux package scripts; supports `--dry-run`.

@@ -5,6 +5,18 @@ Every release here is a beta. Download the newest beta tarball from the
 
 ## Unreleased
 
+- Added: `scripts/pre-release.sh`. The release steps in `docs/RELEASING.md`
+  were run by hand, and it is easy to skip one. The script builds the daemon,
+  runs the smoke test and runs the release check in that order, and it stops at
+  the first step that fails with that step's exit code. `--dry-run` prints the
+  steps, and `--skip-build`, `--skip-smoke` and `--skip-release` leave one out.
+
+- Added: `scripts/test-pre-release.sh`. It runs the script against small stub
+  steps, so it shows the order of the steps, that it stops at the first
+  failure, the skip options, the dry run and the bad input cases. It needs no
+  repo files and runs inside the beta tarball. It is now part of the Build
+  check.
+
 - Added: `scripts/window-size.sh`. The three window size presets were only in
   the launcher menu and in the daemon API. A script or a shortcut can now read
   the preset, or set `small` (640x480), `medium` (900x700) or `large`

@@ -70,6 +70,16 @@ before.
 
 ## 5. Check everything
 
+One command runs the three steps in order and stops at the first one that
+fails:
+
+```sh
+bash scripts/pre-release.sh                  # build, smoke test, release check
+bash scripts/pre-release.sh --dry-run        # print the steps, run none
+```
+
+You can also run the steps by hand:
+
 ```sh
 bash scripts/check-release.sh v0.1.25-beta   # downloads the beta tarball, 18 checks
 bash scripts/check-release.sh --dry-run      # README only, no network
