@@ -910,3 +910,10 @@ bash scripts/package-beta.sh --keep       # keep the staging folder for inspecti
 Send that tarball to a test machine, unpack it and follow `RUN-ME.md` (check the
 host, start the daemon, open the launcher). It needs the same runtime pieces as
 a normal install: an X11 display, `bash` and the Android image under `data/`.
+
+## Put out a new beta
+
+`docs/RELEASING.md` lists every step in order: build the files, make the
+release, update the README and the package pins, then run the checks. Follow it
+and the Build check stays green.
+
