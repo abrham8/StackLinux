@@ -144,6 +144,14 @@ fi
   fail "docs link check output"
 pass "check-docs-links"
 
+if ! paths_output="$(bash "$ROOT/scripts/check-doc-paths.sh" 2>&1)"; then
+  printf '%s\n' "$paths_output" >&2
+  fail "doc path check"
+fi
+[[ "$paths_output" == *"repo paths point at files"* || "$paths_output" == *"SKIP"* ]] ||
+  fail "doc path check output"
+pass "check-doc-paths"
+
 if ! release_output="$(bash "$ROOT/scripts/check-release.sh" --dry-run 2>&1)"; then
   fail "release and README dry-run"
 fi

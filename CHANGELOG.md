@@ -36,6 +36,13 @@ Every release here is a beta. Download the newest beta tarball from the
   The Build check now runs it, so a moved picture or page shows up before a
   release.
 
+- Added: `scripts/check-doc-paths.sh`. The link check only reads Markdown
+  links, so a path in plain text or in backticks could point at a script that
+  is gone. This check reads `README.md`, `CHANGELOG.md`, `PROJECT_STATUS.md`
+  and `docs/*.md` and fails when a `scripts/`, `packaging/`, `snap/` or `docs/`
+  path does not exist. It prints `SKIP` in the beta tarball. The Build check
+  runs it.
+
 ## v0.1.24-beta
 
 - Fixed: on Arch Linux the packages could not run. The bundled coreutils
