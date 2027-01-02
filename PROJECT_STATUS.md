@@ -1,17 +1,24 @@
 # Project StackLinux — Status
 
-Last update: 2026-12-30
+Last update: 2027-01-01
 
 ## Goal
 Native Linux desktop Android gaming emulator and app player ("Project StackLinux"),
 replicating the core of BlueStacks: Android x86_64 VM backend, ARM translation,
 low-latency display, keymapping + overlay, and a launcher hub GUI.
 
-## Where things stand now (2026-12-30)
+## Where things stand now (2027-01-01)
 
-- Newest release: v0.1.17-beta, with a tarball and an AppImage on the
+- Newest release: v0.1.24-beta, with a tarball, an AppImage, a `.deb`, an
+  `.rpm`, and an Arch `PKGBUILD` with its source tarball on the
   [releases page](https://github.com/abrham8/StackLinux/releases). See
   `CHANGELOG.md` for what each beta added or fixed.
+- Packages: the Package install check run 53214815545 installed and ran the
+  v0.1.24-beta files on a clean Ubuntu 22.04 (`apt`), a clean Fedora 40
+  container (`dnf`), and a clean Arch container (`makepkg` + `pacman -U`, then
+  the daemon from the built package). All three jobs passed.
+- Flatpak and Snap: the recipes build on a GitHub runner (PRs #53 and #54 are
+  merged), but no file is published yet.
 - Boot: the boot check reaches `state=online` in about 25 s on an Intel cloud
   runner. Good runs since run 169: 24.9 s to 25.5 s.
 - Speed: no 15 fps limit in the guest or in the host copy path. With a moving
@@ -29,9 +36,9 @@ low-latency display, keymapping + overlay, and a launcher hub GUI.
   a runner without a writable `/dev/kvm` or without an Intel CPU, and a failed
   run retries once on a fresh runner. The guest frame rate probe is a normal
   step of the test.
-- Game window size: on `main` and not yet in a release, launcher Settings has a
-  "Game window size" control for Small (640x480), Medium (900x700) and Large
-  (1280x800). New game windows use it. A window you already resized keeps its
+- Game window size: launcher Settings has a "Game window size" control for
+  Small (640x480), Medium (900x700) and Large (1280x800), shipped in
+  v0.1.16-beta. New game windows use it. A window you already resized keeps its
   saved size.
 - Issues 44 (Houdini boot hang) and 45 (adb offline after boot) are fixed and
   closed. Issue #31 (beta tarballs) is the only open issue.
@@ -296,11 +303,11 @@ daemon switches to `-accel kvm -cpu host` and `virtio-vga-gl` automatically.
 
 1. The boot test stops on AMD runners at the preflight step. Decide if those
    runners may run it, or keep the Intel-only rule.
-2. Launcher: let the user pick the game window size, with a default size.
+2. Publish the Flatpak and Snap packages, or keep them as drafts.
 3. More real-game coverage for the arm64 path (Roblox and other ARM-only
    games). The docs and `scripts/check-arm64.sh` are done; the games still need
    real runs.
-4. Farm mode (many instances) only after the beta is stable.
+4. A full check of v0.1.24-beta on the laptop when it is connected again.
 
 ## Run 49 (2026-12-27)
 
